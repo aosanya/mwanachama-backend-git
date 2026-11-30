@@ -46,15 +46,44 @@ func beforeHeadMoves(t *testing.T, m *gitManager, take func() bool, during func(
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	err = m.db.Callback().Query().Before("gorm:query").Register("headrace:peek", func(db *gorm.DB) {
-		if db.Statement.Table != m.tables.Branches || !slices.Equal(db.Statement.Selects, []string{"head_commit_id"}) || !take() {
-			return
+	holdAtTheNextTransactionAfterTheHeadIsRead(t, m, take, during)
+}
+
+type beginHookPool struct {
+	gorm.ConnPool
+	beforeBegin func()
+}
+
+func (p *beginHookPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	p.beforeBegin()
+	return p.ConnPool.(gorm.TxBeginner).BeginTx(ctx, opts)
+}
+
+func (p *beginHookPool) GetDBConn() (*sql.DB, error) {
+	if db, ok := p.ConnPool.(*sql.DB); ok {
+		return db, nil
+	}
+	return p.ConnPool.(gorm.GetDBConnector).GetDBConn()
+}
+
+func holdAtTheNextTransactionAfterTheHeadIsRead(t *testing.T, m *gitManager, take func() bool, during func()) {
+	t.Helper()
+	var headRead atomic.Bool
+	err := m.db.Callback().Query().Before("gorm:query").Register("headrace:peek", func(db *gorm.DB) {
+		if db.Statement.Table == m.tables.Branches && slices.Equal(db.Statement.Selects, []string{"head_commit_id"}) {
+			headRead.Store(true)
 		}
-		during()
 	})
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	pool := &beginHookPool{ConnPool: m.db.ConnPool, beforeBegin: func() {
+		if headRead.CompareAndSwap(true, false) && take() {
+			during()
+		}
+	}}
+	m.db.ConnPool = pool
+	m.db.Statement.ConnPool = pool
 }
 
 func beforeNextHeadMove(t *testing.T, m *gitManager, during func()) (arm func(), mustHaveRun func()) {
