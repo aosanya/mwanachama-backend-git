@@ -168,12 +168,6 @@ func (h *smartHTTPHandler) uploadPack(w http.ResponseWriter, r *http.Request, re
 	_ = resp.Encode(w)
 }
 
-// receivePack handles POST /{repoName}/git-receive-pack (push) — on
-// success, calls IndexPushedBranch for every non-delete ref update,
-// synchronously (the caller already returns as soon as ServeHTTP does;
-// this keeps IndexPushedBranch failures visible in the same request/log
-// rather than a detached goroutine nothing awaits — G6 has no queue to
-// hand these off to yet).
 func (h *smartHTTPHandler) receivePack(w http.ResponseWriter, r *http.Request, repoName string) {
 	ep, err := endpointFor(repoName)
 	if err != nil {
@@ -192,23 +186,36 @@ func (h *smartHTTPHandler) receivePack(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
+	limit := h.m.pushLimit()
+	if r.ContentLength > limit {
+		writeReceiveStatus(w, pushTooLargeStatus(limit, nil))
+		return
+	}
+	capped := newCappedBody(r.Body, limit)
 	req := packp.NewReferenceUpdateRequest()
-	if err := req.Decode(r.Body); err != nil {
+	if err := req.Decode(capped); err != nil {
+		if capped.tripped {
+			writeReceiveStatus(w, pushTooLargeStatus(limit, nil))
+			return
+		}
 		http.Error(w, "malformed receive-pack request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	// go-git's ReceivePack requires a packfile and fails with "empty
-	// packfile" when every command is a ref deletion (e.g. `git push
-	// --delete`) — there are no objects to transfer for a delete. Handle
-	// that case directly against the storer instead of going through
-	// ReceivePack at all.
 	if isDeleteOnly(req) {
 		h.receivePackDeletes(w, r.Context(), repoName, req)
 		return
 	}
 
+	if !h.m.bufferAllowedPack(w, req, capped, limit) {
+		return
+	}
+
 	status, err := sess.ReceivePack(r.Context(), req)
+	if capped.tripped {
+		writeReceiveStatus(w, pushTooLargeStatus(limit, req))
+		return
+	}
 	if err != nil {
 		log.Printf("[receive-pack] repo=%q: ReceivePack error: %v", repoName, err)
 		httpErrorFromTransport(w, err)
@@ -217,7 +224,7 @@ func (h *smartHTTPHandler) receivePack(w http.ResponseWriter, r *http.Request, r
 
 	for _, cmd := range req.Commands {
 		if cmd == nil || cmd.New.IsZero() {
-			continue // a delete — nothing to index
+			continue
 		}
 		if idxErr := h.m.IndexPushedBranch(context.Background(), repoName, cmd.Name.String(), cmd.Old.String(), cmd.New.String()); idxErr != nil {
 			log.Printf("[receive-pack] repo=%q ref=%s: IndexPushedBranch failed (push already accepted; ref updated, index did not catch up): %v",

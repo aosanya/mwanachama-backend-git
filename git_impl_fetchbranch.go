@@ -179,7 +179,7 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 		return
 	}
 
-	if err := m.refuseOversizedFiles(repo, ref.Hash()); err != nil {
+	if err := m.refuseOversizedHistory(repo, ref.Hash()); err != nil {
 		fail(err.Error())
 		return
 	}

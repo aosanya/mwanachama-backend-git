@@ -188,7 +188,7 @@ func (h *fileSmartHTTP) receivePack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.bufferAllowedPack(w, req, capped, limit) {
+	if !h.m.bufferAllowedPack(w, req, capped, limit) {
 		return
 	}
 
@@ -206,7 +206,7 @@ func (h *fileSmartHTTP) receivePack(w http.ResponseWriter, r *http.Request) {
 	writeReceiveStatus(w, status)
 }
 
-func (h *fileSmartHTTP) bufferAllowedPack(w http.ResponseWriter, req *packp.ReferenceUpdateRequest, capped *cappedBody, pushCap int64) bool {
+func (m *gitManager) bufferAllowedPack(w http.ResponseWriter, req *packp.ReferenceUpdateRequest, capped *cappedBody, pushCap int64) bool {
 	if req.Packfile == nil {
 		return true
 	}
@@ -219,8 +219,8 @@ func (h *fileSmartHTTP) bufferAllowedPack(w http.ResponseWriter, req *packp.Refe
 		http.Error(w, "malformed receive-pack request: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
-	if packHoldsObjectOver(pack, h.m.fileLimit()) {
-		writeReceiveStatus(w, fileInPushTooLargeStatus(h.m.fileLimit(), req))
+	if packHoldsObjectOver(pack, m.fileLimit()) {
+		writeReceiveStatus(w, fileInPushTooLargeStatus(m.fileLimit(), req))
 		return false
 	}
 	req.Packfile = io.NopCloser(bytes.NewReader(pack))

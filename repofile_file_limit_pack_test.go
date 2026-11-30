@@ -21,6 +21,7 @@ const (
 	deltaCopyOpcode    = 0x90
 	packObjectCommit   = 1
 	packObjectTree     = 2
+	packObjectBlob     = 3
 	packObjectRefDelta = 7
 )
 
@@ -91,6 +92,16 @@ func encodedRaw(t *testing.T, encode func(plumbing.EncodedObject) error) []byte 
 
 func newGrowthPush(t *testing.T, parentSHA string) growthPush {
 	t.Helper()
+	return newGrowthPushOf(t, parentSHA, false)
+}
+
+func newSelfContainedGrowthPush(t *testing.T, parentSHA string) growthPush {
+	t.Helper()
+	return newGrowthPushOf(t, parentSHA, true)
+}
+
+func newGrowthPushOf(t *testing.T, parentSHA string, carryBase bool) growthPush {
+	t.Helper()
 	baseSHA := plumbing.ComputeHash(plumbing.BlobObject, []byte(deltaUnit))
 	grown := bytes.Repeat([]byte(deltaUnit), deltaUnitCount)
 	grownSHA := plumbing.ComputeHash(plumbing.BlobObject, grown)
@@ -110,7 +121,15 @@ func newGrowthPush(t *testing.T, parentSHA string) growthPush {
 	delta := repeatedCopyDelta(len(deltaUnit), deltaUnitCount)
 	var pack bytes.Buffer
 	pack.WriteString("PACK")
-	pack.Write([]byte{0, 0, 0, 2, 0, 0, 0, 3})
+	objects := byte(3)
+	if carryBase {
+		objects++
+	}
+	pack.Write([]byte{0, 0, 0, 2, 0, 0, 0, objects})
+	if carryBase {
+		pack.Write(packObjectHeader(packObjectBlob, len(deltaUnit)))
+		pack.Write(deflated(t, []byte(deltaUnit)))
+	}
 	pack.Write(packObjectHeader(packObjectCommit, len(commitRaw)))
 	pack.Write(deflated(t, commitRaw))
 	pack.Write(packObjectHeader(packObjectTree, len(treeRaw)))
