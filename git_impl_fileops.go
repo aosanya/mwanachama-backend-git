@@ -537,9 +537,6 @@ func (m *gitManager) ListDirectory(ctx context.Context, branchID, path string) (
 
 // ── History ───────────────────────────────────────────────────────────────────
 
-// Log returns the commit history for the branch, newest to oldest.
-// Optionally filtered to a specific file path via filter.Path.
-// Returns [ErrBranchNotFound] if the branch does not exist.
 func (m *gitManager) Log(ctx context.Context, branchID string, filter LogFilter) ([]CommitEntry, error) {
 	branch, err := m.GetBranch(ctx, branchID)
 	if err != nil {
@@ -559,9 +556,10 @@ func (m *gitManager) Log(ctx context.Context, branchID string, filter LogFilter)
 		return nil, fmt.Errorf("Log: %w", err)
 	}
 	out := make([]CommitEntry, 0, len(commits))
+	reader := m.newTreeReader(ctx)
 	for _, c := range commits {
 		if filter.Path != "" {
-			if !m.commitTouchesPath(ctx, c.ID, filter.Path) {
+			if !m.commitTouchesPathByTrees(ctx, reader, c.ID, filter.Path) {
 				continue
 			}
 		}
@@ -576,8 +574,6 @@ func (m *gitManager) Log(ctx context.Context, branchID string, filter LogFilter)
 	return out, nil
 }
 
-// Diff returns per-file change summaries between two refs (branch IDs or commit IDs).
-// Returns [ErrRefNotFound] if either ref cannot be resolved.
 func (m *gitManager) Diff(ctx context.Context, fromRef, toRef string) ([]FileDiff, error) {
 	fromCommitID, err := m.resolveRef(ctx, fromRef)
 	if err != nil {
@@ -588,16 +584,11 @@ func (m *gitManager) Diff(ctx context.Context, fromRef, toRef string) ([]FileDif
 		return nil, fmt.Errorf("Diff: toRef %s: %w", toRef, ErrRefNotFound)
 	}
 
-	fromBlobs, err := m.allBlobsAtCommit(ctx, fromCommitID)
+	diffs, err := m.diffCommits(ctx, fromCommitID, toCommitID)
 	if err != nil {
-		return nil, fmt.Errorf("Diff: from blobs: %w", err)
+		return nil, fmt.Errorf("Diff: %w", err)
 	}
-	toBlobs, err := m.allBlobsAtCommit(ctx, toCommitID)
-	if err != nil {
-		return nil, fmt.Errorf("Diff: to blobs: %w", err)
-	}
-
-	return diffBlobs(fromBlobs, toBlobs), nil
+	return diffs, nil
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────

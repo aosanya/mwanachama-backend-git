@@ -2,7 +2,7 @@
 
 `Log` with `LogFilter{Path}` lists a commit only when the file at that path differs from every parent of the commit. The comparison is the blob SHA at the path, and absence from the commit's tree is its own state. This is git's rule for dropping commits that are the same as a parent on that path.
 
-The rule lives in `commitTouchesPath` and `pathStateAt` in `git_impl_fileops.go`.
+The rule lives in `pathDiffers` and `touchesPath` in `treecompare.go` for repository files, which compare the path's folders from the top and stop at the first equal SHA ([trees and commits](../3.%20implementation/trees-and-commits.md)). The shared-database manager still uses `commitTouchesPath` and `pathStateAt` in `git_impl_fileops.go`.
 
 ## What is listed
 

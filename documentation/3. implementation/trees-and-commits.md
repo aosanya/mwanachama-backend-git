@@ -61,13 +61,36 @@ These rows grow with files x commits until G143. No read in a repository folder 
 |------|-----|
 | `ReadFile`, `DeleteFile` lookup | `fileAt` walks from the root tree. A missing name, a folder or a path through a file answers `ErrFileNotFound`, as before. |
 | `ListDirectory` | The entries of the one tree of the folder. A missing folder or a file answers `ErrFileNotFound`. An empty repository lists nothing. |
-| `allBlobsAtCommit` (Diff, Log by path, graph, merge, rebase, edge copy) | `filesUnder` the root. Diff, Log, merge and graph logic is unchanged until G143. |
+| `allBlobsAtCommit` (graph, merge, rebase, edge copy) | `filesUnder` the root. Merge and graph logic is unchanged until the rest of G143. |
+| `Diff` | Compares the two root trees and descends only into folders whose SHA differs (below). |
+| `Log` by path | Compares the path's folders between a commit and each parent and stops at the first equal SHA (below). |
 | Clone and fetch serving | `storedTreeBytes` and `storedCommitBytes`: raw bytes when the row has them, otherwise rebuilt from the row. An object whose bytes do not hash to its SHA is not served. |
 | `Log` | Every commit kept as fields is rebuilt and checked, using two batched queries per call. A mismatch answers `ErrContentTampered`. |
 
 A file is matched to its blob row by SHA and path. Rows are fetched in batches of 500, and the newest row (highest rowid) wins. A tree entry with no blob row is answered from the entry, with its size taken from the objects store. Blob rows keep their path in this phase, so `resolveHitPaths` of full-text search (G144) is unchanged.
 
 `loadTree` checks every tree it reads. Forged entries or forged raw bytes answer `ErrContentTampered` on a read, and are not served to a clone.
+
+## Diff and Log by path compare trees (G143, TD-7006)
+
+`treecompare.go` holds the comparison. A `treeReader` is made per call and keeps every tree and every commit root it has loaded, so one call opens a tree SHA at most once. Trees are opened through `loadTree`, which goes through `treesBySHA` and so also finds rows moved into history files. Roots go through `rootTreeOf`, which uses `commitsByID` and `treesByID`.
+
+| Call | Rule | Cost |
+|------|------|------|
+| `Diff` | `diffTrees` stops at two equal SHAs. A name that is a folder on both sides is compared by its two trees. Any other name (a file, a folder against a file, a name on one side only) is expanded to the files under it and compared by path and file SHA, as `diffBlobs` does. The answer is sorted by path. | Two trees for each folder that changed, one per side. A commit against itself opens none. |
+| `Log` by path | `pathDiffers` compares the root of a commit with the root of a parent, then the folder at each segment, and answers at the first equal SHA. A commit with parents is listed when the path differs from every parent. A commit with none is listed when the path holds a file. | One tree per folder of the path per commit at most, and only the roots when the commit left the path's top folder alone |
+
+The state at a path is the file SHA, or absent. A folder at the path, a path through a file and a submodule all count as absent, as before. A mode change with the same file SHA is not a difference, as before. A tree row that has no entries (a fetch stub) sends that call back to the old file-list comparison. The shared-database manager keeps the old comparison. `commitTouchesPath` and `diffBlobs` stay for those two cases.
+
+The cost is measured in `trees_compared_test.go` by a callback on the database connection that records the SHA of every query for tree rows by SHA.
+
+| Measured | Before | After |
+|----------|--------|-------|
+| `Diff`, one file changed in a folder of a repository with six folders of files | 14 trees | 4 |
+| `Diff`, one file changed among 16 files (4 folders) | 10 trees | 4 |
+| `Diff`, one file changed among 256 files (16 folders) | 34 trees | 4 |
+| `Log` by path, 13 commits that leave `a/` alone, path 4 folders deep | 100 trees | 16 |
+| `Log` by path, 12 commits, path 4 folders deep, half of them change it | 92 trees | at most 48 |
 
 ## Rows written by G136, until G139 converts them
 
@@ -104,6 +127,7 @@ The 2. design page names the acceptance set as the feature suite plus nested-pat
 | `tampered_trees_test.go` | A forged tree entry is refused on read and not served to a clone. A forged commit message fails Log. A forged author is not served, and the clone stops at the parent through the nearest-stored-commit rule. |
 | `commitrows_test.go` | A commit listed twice, in two batches of 500, keeps its parents once. `Log` of a long history with merges lists a commit more than once, and a doubled parent list made a good merge commit look forged. `TestRepoFileConcurrency_ManyAgentsMergeIntoOneRepositoryFile` found it. |
 | `clone_regenerated_test.go` | Trees and commits without raw bytes clone byte-identical. A commit with no tree is not served. |
+| `trees_compared_test.go` | `Diff` and `Log` by path give the answers they gave, and open only the trees of what changed: no tree of an equal folder, none for a commit against itself, 4 trees for one changed file at 16 and at 256 files, at most one tree per folder of the path per commit |
 | `treeentries_test.go`, `commitfields_test.go`, `treerows_test.go`, `treewalk_test.go`, `folderwrites_test.go` | The parts on their own |
 
 The red tests were first shown failing on main by assertion, before the code that makes them pass. The order is in the issue's Log.
