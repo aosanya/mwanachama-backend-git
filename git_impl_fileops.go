@@ -168,8 +168,22 @@ func (m *gitManager) commitPathChange(ctx context.Context, req WriteFileRequest,
 	return result, nil
 }
 
-// writeFileLocked is the body of WriteFile that must run under the
-// [RefLocker]. Do not call directly outside of WriteFile.
+type pathChange struct {
+	branch      models.Branch
+	repo        models.Repository
+	path        string
+	remove      bool
+	blobRow     models.Blob
+	blobHash    plumbing.Hash
+	parentIDs   []string
+	parentSHAs  []plumbing.Hash
+	authorName  string
+	authorEmail string
+	message     string
+	commitTime  time.Time
+	req         WriteFileRequest
+}
+
 func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, remove bool) (models.Commit, error) {
 	if err := m.checkFileSize(req); err != nil {
 		return models.Commit{}, fmt.Errorf("WriteFile: %w", err)
@@ -182,55 +196,86 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 	if err != nil {
 		return models.Commit{}, fmt.Errorf("WriteFile: %w", err)
 	}
-
-	// Normalise the path: strip leading slashes.
 	req.Path = strings.TrimLeft(req.Path, "/")
-
 	encoding := req.Encoding
 	if encoding == "" {
 		encoding = "utf-8"
 	}
-	message := req.Message
-	if message == "" {
-		message = "Update " + req.Path
+	change := pathChange{
+		branch: branch, repo: repo, path: req.Path, remove: remove, req: req,
+		authorName: orBot(req.AuthorName, botAuthorName), authorEmail: orBot(req.AuthorEmail, botAuthorEmail),
+		message: req.Message, commitTime: time.Now().UTC(),
 	}
-	commitTime := time.Now().UTC()
-	now := commitTime.Format(time.RFC3339)
-
-	var blobRow models.Blob
-	var blobHash plumbing.Hash
+	if change.message == "" {
+		change.message = "Update " + req.Path
+	}
 	if !remove {
-		var blobErr error
-		blobRow, blobHash, blobErr = m.createBlobRow(ctx, req, encoding, now)
-		if blobErr != nil {
-			return models.Commit{}, blobErr
+		if change.blobRow, change.blobHash, err = m.createBlobRow(ctx, req, encoding, change.commitTime.Format(time.RFC3339)); err != nil {
+			return models.Commit{}, err
 		}
 	}
-
-	// ── 2. Build the complete file map (parent files + new file) ──────────────
-	var parentIDs []string
-	var parentHashes []plumbing.Hash
 	if branch.HeadCommitID != "" {
-		parentIDs = []string{branch.HeadCommitID}
+		change.parentIDs = []string{branch.HeadCommitID}
 		var parentRow models.Commit
 		if err := m.db.WithContext(ctx).Table(m.tables.Commits).
 			Where("id = ?", branch.HeadCommitID).First(&parentRow).Error; err != nil {
 			return models.Commit{}, fmt.Errorf("WriteFile: get parent commit: %w", err)
 		}
 		if parentRow.SHA != "" {
-			parentHashes = []plumbing.Hash{plumbing.NewHash(parentRow.SHA)}
+			change.parentSHAs = []plumbing.Hash{plumbing.NewHash(parentRow.SHA)}
 		}
 	}
 
-	// path → blob git SHA for all files on the branch after this write.
-	fileMap := map[string]plumbing.Hash{}
-	// path → blob row ID for wiring tree_blobs rows to the new root tree.
-	blobEntityByPath := map[string]string{}
+	commitRow, err := m.commitLinkedChange(ctx, change)
+	if err != nil {
+		return models.Commit{}, err
+	}
 
-	if len(parentIDs) > 0 {
-		parentBlobs, err := m.allBlobsAtCommit(ctx, parentIDs[0])
+	if _, err := m.advanceBranchHead(ctx, branch.ID, commitRow.ID, ""); err != nil {
+		return models.Commit{}, fmt.Errorf("WriteFile: advance branch head: %w", err)
+	}
+	commit := commitRow
+	commit.RepositoryID = repo.ID
+	commit.ParentIDs = change.parentIDs
+	m.publish(ctx, TopicFileWritten, FileWrittenPayload{
+		Repository:    repo.Name,
+		BranchName:    branch.Name,
+		Path:          req.Path,
+		CommitSHA:     commitRow.SHA,
+		WorkflowRunID: branch.WorkflowRunID,
+	})
+	return commit, nil
+}
+
+func (change pathChange) commitObject(tree plumbing.Hash) *object.Commit {
+	signature := object.Signature{Name: change.authorName, Email: change.authorEmail, When: change.commitTime}
+	return &object.Commit{TreeHash: tree, ParentHashes: change.parentSHAs, Author: signature, Committer: signature, Message: change.message}
+}
+
+func (change pathChange) commitRow(rootTreeID string) models.Commit {
+	now := change.commitTime.Format(time.RFC3339)
+	return models.Commit{
+		RepositoryID:   change.repo.ID,
+		Message:        change.message,
+		AuthorName:     change.req.AuthorName,
+		AuthorEmail:    change.req.AuthorEmail,
+		AuthorAt:       now,
+		CommitterName:  change.req.AuthorName,
+		CommitterEmail: change.req.AuthorEmail,
+		CommittedAt:    now,
+		TreeID:         rootTreeID,
+		CreatedAt:      now,
+	}
+}
+
+func (m *gitManager) commitLinkedChange(ctx context.Context, change pathChange) (models.Commit, error) {
+	now := change.commitTime.Format(time.RFC3339)
+	fileMap := map[string]plumbing.Hash{}
+	blobEntityByPath := map[string]string{}
+	if len(change.parentIDs) > 0 {
+		parentBlobs, err := m.allBlobsAtCommit(ctx, change.parentIDs[0])
 		if err != nil {
-			log.Printf("WriteFile: allBlobsAtCommit parent=%s: %v (continuing with empty parent)", parentIDs[0], err)
+			log.Printf("WriteFile: allBlobsAtCommit parent=%s: %v (continuing with empty parent)", change.parentIDs[0], err)
 		}
 		for _, b := range parentBlobs {
 			if b.Path != "" && b.SHA != "" {
@@ -239,28 +284,21 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 			}
 		}
 	}
-	if remove {
-		if _, present := fileMap[req.Path]; !present {
+	if change.remove {
+		if _, present := fileMap[change.path]; !present {
 			return models.Commit{}, ErrFileNotFound
 		}
-		delete(fileMap, req.Path)
-		delete(blobEntityByPath, req.Path)
+		delete(fileMap, change.path)
+		delete(blobEntityByPath, change.path)
 	} else {
-		fileMap[req.Path] = blobHash
-		blobEntityByPath[req.Path] = blobRow.ID
+		fileMap[change.path] = change.blobHash
+		blobEntityByPath[change.path] = change.blobRow.ID
 	}
 
-	// ── 3. Build nested git trees ─────────────────────────────────────────────
 	rootTreeHash, treeRecords, err := buildNestedTrees(fileMap)
 	if err != nil {
 		return models.Commit{}, fmt.Errorf("WriteFile: %w", err)
 	}
-
-	// ── 4. Persist all tree rows (root + subtrees) ────────────────────────────
-	// Only the root tree is ever linked to a blob or a commit below — matches
-	// the pre-GORM behavior, where every blob was wired flat onto the root
-	// tree (see step 6) and non-root tree rows were created but never linked
-	// by any edge. Not fixed here; a behavior-preserving port.
 	var rootTreeID string
 	for _, tr := range treeRecords {
 		treeRow := models.Tree{SHA: tr.sha, Path: tr.path, CreatedAt: now}
@@ -276,66 +314,29 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 		}
 	}
 
-	// ── 5. Encode and persist the Commit row ──────────────────────────────────
-	// Fall back to a bot identity when the caller didn't supply an author —
-	// go-git renders empty signatures as "Author: <>" which leaves commits
-	// unattributable. Any downstream tool that filters / blames by author
-	// then has nothing to bind to.
-	authorName := req.AuthorName
-	if authorName == "" {
-		authorName = "mwanachama-bot"
-	}
-	authorEmail := req.AuthorEmail
-	if authorEmail == "" {
-		authorEmail = "bot@mwanachama.local"
-	}
-	gitCommitObj := &object.Commit{
-		TreeHash:     rootTreeHash,
-		ParentHashes: parentHashes,
-		Author:       object.Signature{Name: authorName, Email: authorEmail, When: commitTime},
-		Committer:    object.Signature{Name: authorName, Email: authorEmail, When: commitTime},
-		Message:      message,
-	}
 	commitMemObj := &plumbing.MemoryObject{}
-	if err := gitCommitObj.Encode(commitMemObj); err != nil {
+	if err := change.commitObject(rootTreeHash).Encode(commitMemObj); err != nil {
 		return models.Commit{}, fmt.Errorf("WriteFile: encode commit: %w", err)
 	}
-	commitR, _ := commitMemObj.Reader()
-	commitRaw, _ := io.ReadAll(commitR)
-	_ = commitR.Close()
-	commitDataB64 := base64.StdEncoding.EncodeToString(commitRaw)
-	commitSHA := commitMemObj.Hash().String()
-
-	commitRow := models.Commit{
-		SHA:            commitSHA,
-		Message:        message,
-		AuthorName:     req.AuthorName,
-		AuthorEmail:    req.AuthorEmail,
-		AuthorAt:       now,
-		CommitterName:  req.AuthorName,
-		CommitterEmail: req.AuthorEmail,
-		CommittedAt:    now,
-		TreeID:         rootTreeID,
-		CreatedAt:      now,
+	commitRaw, err := rawObjectBytes(commitMemObj)
+	if err != nil {
+		return models.Commit{}, fmt.Errorf("WriteFile: encode commit: %w", err)
 	}
-	commitRow.RepositoryID = repo.ID
-	commitRow.Data = commitDataB64
+	commitRow := change.commitRow(rootTreeID)
+	commitRow.SHA = commitMemObj.Hash().String()
+	commitRow.Data = base64.StdEncoding.EncodeToString(commitRaw)
 	commitRow.Size = commitMemObj.Size()
 	ensureID(&commitRow)
 	if err := m.db.WithContext(ctx).Table(m.tables.Commits).Create(&commitRow).Error; err != nil {
 		return models.Commit{}, fmt.Errorf("WriteFile: create commit: %w", err)
 	}
-
-	// ── 6. Wire edges ─────────────────────────────────────────────────────────
-	if len(parentIDs) > 0 {
-		parentRows := commitParentsOf(commitRow.ID, parentIDs)
+	if len(change.parentIDs) > 0 {
+		parentRows := commitParentsOf(commitRow.ID, change.parentIDs)
 		ensureID(&parentRows)
 		if err := m.db.WithContext(ctx).Table(m.tables.CommitParents).Create(&parentRows).Error; err != nil {
 			return models.Commit{}, fmt.Errorf("WriteFile: link parents: %w", err)
 		}
 	}
-	// Wire root tree → every blob so allBlobsAtCommit finds them all (flat,
-	// matching the pre-GORM has_blob wiring — see step 4's note).
 	treeBlobRows := make([]models.TreeBlob, 0, len(blobEntityByPath))
 	for _, blobID := range blobEntityByPath {
 		treeBlobRows = append(treeBlobRows, models.TreeBlob{TreeID: rootTreeID, BlobID: blobID})
@@ -346,23 +347,7 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 			log.Printf("WriteFile: link tree_blobs: %v (non-fatal)", err)
 		}
 	}
-
-	// ── 7. Advance branch HEAD ────────────────────────────────────────────────
-	if _, err := m.advanceBranchHead(ctx, branch.ID, commitRow.ID, ""); err != nil {
-		return models.Commit{}, fmt.Errorf("WriteFile: advance branch head: %w", err)
-	}
-
-	commit := commitRow
-	commit.RepositoryID = repo.ID
-	commit.ParentIDs = parentIDs
-	m.publish(ctx, TopicFileWritten, FileWrittenPayload{
-		Repository:    repo.Name,
-		BranchName:    branch.Name,
-		Path:          req.Path,
-		CommitSHA:     commitSHA,
-		WorkflowRunID: branch.WorkflowRunID,
-	})
-	return commit, nil
+	return commitRow, nil
 }
 
 func (m *gitManager) createBlobRow(ctx context.Context, req WriteFileRequest, encoding, now string) (models.Blob, plumbing.Hash, error) {
