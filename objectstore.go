@@ -14,6 +14,7 @@ const (
 	objectsFileNamePattern = "objects-%04d.db"
 	objectsFileMaxAttached = 10
 	firstObjectsFileNumber = 1
+	dataVersionSQL         = "PRAGMA data_version"
 )
 
 var (
@@ -44,6 +45,7 @@ type ObjectStore struct {
 	repo         *sql.DB
 	segments     []*objectSegmentRow
 	files        map[int]*sql.DB
+	seenVersion  int64
 }
 
 type ObjectStoreOption func(*ObjectStore)
@@ -77,11 +79,28 @@ func OpenObjectStore(dir string, opts ...ObjectStoreOption) (*ObjectStore, error
 		_ = repo.Close()
 		return nil, fmt.Errorf("open object store %s: %w", dir, err)
 	}
-	if s.segments, err = loadSegments(repo); err != nil {
+	if err := s.refreshSegments(); err != nil {
 		_ = repo.Close()
 		return nil, fmt.Errorf("open object store %s: %w", dir, err)
 	}
 	return s, nil
+}
+
+func (s *ObjectStore) refreshSegments() error {
+	var version int64
+	if err := s.repo.QueryRow(dataVersionSQL).Scan(&version); err != nil {
+		return err
+	}
+	if s.segments != nil && version == s.seenVersion {
+		return nil
+	}
+	fresh, err := loadSegments(s.repo)
+	if err != nil {
+		return err
+	}
+	s.segments = fresh
+	s.seenVersion = version
+	return nil
 }
 
 func (s *ObjectStore) Close() error {

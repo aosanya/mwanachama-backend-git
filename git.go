@@ -442,6 +442,7 @@ type gitManager struct {
 	repositoryFile RepositoryFile
 
 	singleRepository bool
+	blobBytes        blobBytes
 }
 
 // NewGitManager constructs a [GitManager] reading and writing the fifteen

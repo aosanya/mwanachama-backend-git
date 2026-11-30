@@ -2,7 +2,6 @@ package mwanachamagit
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"sort"
 
@@ -25,6 +24,9 @@ func (m *gitManager) loadMergeSide(ctx context.Context, entry mergeEntry, presen
 	if err := m.db.WithContext(ctx).Table(m.tables.Blobs).
 		Where("id = ?", entry.BlobID).First(&blob).Error; err != nil {
 		return mergeSide{}, fmt.Errorf("merge content: read blob %s: %w", entry.BlobID, err)
+	}
+	if err := m.fillBlobContent(&blob); err != nil {
+		return mergeSide{}, fmt.Errorf("merge content: read bytes of blob %s: %w", entry.BlobID, err)
 	}
 	return mergeSide{present: true, usable: blobIsMergeableText(blob), text: blob.Content}, nil
 }
@@ -83,11 +85,12 @@ func (m *gitManager) storeMergedBlob(ctx context.Context, path, content string) 
 		Name:      fileName(path),
 		Extension: fileExtension(path),
 		Size:      int64(len(content)),
-		Encoding:  "utf-8",
-		Content:   content,
+		Encoding:  encodingUTF8,
 		CreatedAt: models.NowRFC3339(),
 	}
-	row.Data = base64.StdEncoding.EncodeToString([]byte(content))
+	if err := m.storeBlobBytes(&row, []byte(content)); err != nil {
+		return mergeEntry{}, fmt.Errorf("merge content: %w", err)
+	}
 	ensureID(&row)
 	if err := m.db.WithContext(ctx).Table(m.tables.Blobs).Create(&row).Error; err != nil {
 		return mergeEntry{}, fmt.Errorf("merge content: create blob for %q: %w", path, err)

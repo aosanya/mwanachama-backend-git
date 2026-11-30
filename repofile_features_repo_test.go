@@ -60,7 +60,7 @@ func TestRepoFileFeatures_InitRepo(t *testing.T) {
 }
 
 func TestRepoFileFeatures_InitRepoCustomDefaultBranchAndDescription(t *testing.T) {
-	rf := openRepoFileForTest(t, t.TempDir()+"/custom.db")
+	rf := openRepoFileForTest(t, t.TempDir()+"/"+repoDatabaseName)
 	t.Cleanup(func() { _ = rf.Close() })
 	ctx := context.Background()
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: "gadgets", Description: "all the gadgets", DefaultBranch: "trunk"})
@@ -87,7 +87,7 @@ func TestRepoFileFeatures_InitRepoCustomDefaultBranchAndDescription(t *testing.T
 }
 
 func TestRepoFileFeatures_ListRepositories(t *testing.T) {
-	rf := openRepoFileForTest(t, t.TempDir()+"/list.db")
+	rf := openRepoFileForTest(t, t.TempDir()+"/"+repoDatabaseName)
 	t.Cleanup(func() { _ = rf.Close() })
 	ctx := context.Background()
 	empty, err := rf.ListRepositories(ctx)
@@ -131,7 +131,7 @@ func TestRepoFileFeatures_ListRepositorySummaries(t *testing.T) {
 }
 
 func TestRepoFileFeatures_ListRepositorySummariesEmpty(t *testing.T) {
-	rf := openRepoFileForTest(t, t.TempDir()+"/empty.db")
+	rf := openRepoFileForTest(t, t.TempDir()+"/"+repoDatabaseName)
 	t.Cleanup(func() { _ = rf.Close() })
 	summaries, err := rf.ListRepositorySummaries(context.Background())
 	if err != nil {

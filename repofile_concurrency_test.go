@@ -156,7 +156,7 @@ func runManyAgents(t *testing.T, n int, recheck bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), concurrencyDeadline)
 	defer cancel()
 
-	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), "agents.db"))
+	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), repoDatabaseName))
 	defer closeRepoFileForTest(t, rf)
 
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: "agents"})
@@ -217,7 +217,7 @@ func assertNoCommitLost(t *testing.T, ctx context.Context, run *concurrencyRun, 
 
 func TestRepoFileConcurrency_SecondMergeOfSiblingBranchKeepsFirstMergedCommit(t *testing.T) {
 	ctx := context.Background()
-	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), "siblings.db"))
+	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), repoDatabaseName))
 	defer closeRepoFileForTest(t, rf)
 
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: "siblings"})

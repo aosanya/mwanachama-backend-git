@@ -1,6 +1,7 @@
 package mwanachamagit
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 )
@@ -8,6 +9,9 @@ import (
 const (
 	objectRowOverheadBytes = 512
 	objectOverflowDivisor  = 256
+	beginImmediateSQL      = "BEGIN IMMEDIATE"
+	commitSQL              = "COMMIT"
+	rollbackSQL            = "ROLLBACK"
 )
 
 func objectFootprint(size int) int64 {
@@ -22,6 +26,9 @@ func (s *ObjectStore) Put(sha, kind string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.requireRepoDatabase(); err != nil {
+		return err
+	}
+	if err := s.refreshSegments(); err != nil {
 		return err
 	}
 	stored, err := s.holds(key)
@@ -111,25 +118,50 @@ func (s *ObjectStore) rollOver(active *objectSegmentRow, db *sql.DB) error {
 }
 
 func (s *ObjectStore) recordWrite(active *objectSegmentRow, db *sql.DB, key []byte) error {
-	count, err := countObjects(db)
+	ctx := context.Background()
+	conn, err := s.repo.Conn(ctx)
 	if err != nil {
 		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, beginImmediateSQL); err != nil {
+		return err
+	}
+	updated, err := s.grownSegment(ctx, conn, active, db, key)
+	if err != nil {
+		_, _ = conn.ExecContext(ctx, rollbackSQL)
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, commitSQL); err != nil {
+		return err
+	}
+	*active = *updated
+	return nil
+}
+
+func (s *ObjectStore) grownSegment(ctx context.Context, conn *sql.Conn, active *objectSegmentRow, db *sql.DB, key []byte) (*objectSegmentRow, error) {
+	stored, err := loadSegment(ctx, conn, active.number)
+	if err != nil {
+		return nil, err
+	}
+	count, err := countObjects(db)
+	if err != nil {
+		return nil, err
 	}
 	used, err := usedDatabaseBytes(db)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	bloom, err := grownBloom(active.bloom, db, count, key)
+	bloom, err := grownBloom(stored.bloom, db, count, key)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	updated := *active
+	updated := *stored
 	updated.objectCount, updated.bytes, updated.bloom = count, used, bloom
-	if err := saveSegment(s.repo, &updated); err != nil {
-		return err
+	if err := saveSegment(connWriter{ctx: ctx, conn: conn}, &updated); err != nil {
+		return nil, err
 	}
-	*active = updated
-	return nil
+	return &updated, nil
 }
 
 func grownBloom(current *objectBloom, db *sql.DB, count int64, key []byte) (*objectBloom, error) {

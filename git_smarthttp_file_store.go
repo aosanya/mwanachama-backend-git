@@ -1,12 +1,10 @@
 package mwanachamagit
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
 	gogitplumbing "github.com/go-git/go-git/v5/plumbing"
@@ -15,7 +13,7 @@ import (
 	"github.com/aosanya/mwanachama-backend-git/models"
 )
 
-func (m *gitManager) storePushedObjects(ctx context.Context, repo *gogit.Repository, repoRow models.Repository, tip gogitplumbing.Hash) error {
+func (m *gitManager) storePushedObjects(ctx context.Context, repo *gogit.Repository, repoRow models.Repository, tip gogitplumbing.Hash, facts pushedBlobFacts) error {
 	now := models.NowRFC3339()
 	visited := map[gogitplumbing.Hash]bool{}
 	storedTrees := map[gogitplumbing.Hash]bool{}
@@ -51,7 +49,7 @@ func (m *gitManager) storePushedObjects(ctx context.Context, repo *gogit.Reposit
 		if err != nil {
 			return err
 		}
-		if err := m.storeTreeObjects(ctx, repo, tree, storedTrees); err != nil {
+		if err := m.storeTreeObjects(ctx, repo, tree, storedTrees, facts); err != nil {
 			return err
 		}
 		err = m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", row.ID).Updates(map[string]any{
@@ -74,7 +72,7 @@ type storedTreeEntry struct {
 	SHA  string `json:"sha"`
 }
 
-func (m *gitManager) storeTreeObjects(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, done map[gogitplumbing.Hash]bool) error {
+func (m *gitManager) storeTreeObjects(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, done map[gogitplumbing.Hash]bool, facts pushedBlobFacts) error {
 	if done[tree.Hash] {
 		return nil
 	}
@@ -105,7 +103,7 @@ func (m *gitManager) storeTreeObjects(ctx context.Context, repo *gogit.Repositor
 
 	for _, entry := range tree.Entries {
 		if entry.Mode.IsFile() {
-			if err := m.storeBlobObject(ctx, repo, entry.Hash); err != nil {
+			if err := m.storeBlobObject(ctx, entry.Hash, facts); err != nil {
 				return err
 			}
 			continue
@@ -114,45 +112,23 @@ func (m *gitManager) storeTreeObjects(ctx context.Context, repo *gogit.Repositor
 		if err != nil {
 			continue
 		}
-		if err := m.storeTreeObjects(ctx, repo, sub, done); err != nil {
+		if err := m.storeTreeObjects(ctx, repo, sub, done, facts); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (m *gitManager) storeBlobObject(ctx context.Context, repo *gogit.Repository, hash gogitplumbing.Hash) error {
-	if m.blobDataStored(ctx, hash) {
+func (m *gitManager) storeBlobObject(ctx context.Context, hash gogitplumbing.Hash, facts pushedBlobFacts) error {
+	fact, ok := facts[hash.String()]
+	if !ok {
 		return nil
 	}
-	raw, err := encodedBytes(repo, gogitplumbing.BlobObject, hash)
-	if err != nil {
-		return fmt.Errorf("read blob %s: %w", shortSHA(hash.String()), err)
-	}
-	if len(raw) == 0 {
-		return nil
-	}
-	content, encoding := string(raw), "utf-8"
-	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
-		content, encoding = base64.StdEncoding.EncodeToString(raw), "base64"
-	}
-	err = m.db.WithContext(ctx).Table(m.tables.Blobs).
-		Where("sha = ? AND (data = '' OR data IS NULL)", hash.String()).
-		Updates(map[string]any{
-			"data":     base64.StdEncoding.EncodeToString(raw),
-			"content":  content,
-			"encoding": encoding,
-			"size":     int64(len(raw)),
-		}).Error
+	err := m.db.WithContext(ctx).Table(m.tables.Blobs).
+		Where("sha = ? AND (encoding = '' OR encoding IS NULL)", hash.String()).
+		Updates(map[string]any{"encoding": fact.encoding, "size": fact.size}).Error
 	if err != nil {
 		return fmt.Errorf("store blob %s: %w", shortSHA(hash.String()), err)
 	}
 	return nil
-}
-
-func (m *gitManager) blobDataStored(ctx context.Context, hash gogitplumbing.Hash) bool {
-	var found []string
-	err := m.db.WithContext(ctx).Table(m.tables.Blobs).
-		Where("sha = ? AND data <> ''", hash.String()).Limit(1).Pluck("sha", &found).Error
-	return err == nil && len(found) > 0
 }

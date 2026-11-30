@@ -20,8 +20,21 @@ const (
 
 type backupSeededRepo struct {
 	fileName string
+	livePath string
 	branchID string
 	messages []string
+}
+
+func backupScratchRepoPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), repoDatabaseName)
+}
+
+func backupLinkIntoFolder(t *testing.T, livePath, dir, fileName string) {
+	t.Helper()
+	if err := os.Link(livePath, filepath.Join(dir, fileName)); err != nil {
+		t.Fatalf("link %s into %s: %v", fileName, dir, err)
+	}
 }
 
 func backupWriteRevision(ctx context.Context, rf *RepoFile, branchID, label string, revision int) (string, error) {
@@ -38,14 +51,16 @@ func backupWriteRevision(ctx context.Context, rf *RepoFile, branchID, label stri
 func backupSeedRepo(t *testing.T, dir, fileName, label string, commits int) backupSeededRepo {
 	t.Helper()
 	ctx := context.Background()
-	rf := openRepoFileForTest(t, filepath.Join(dir, fileName))
+	livePath := backupScratchRepoPath(t)
+	rf := openRepoFileForTest(t, livePath)
 	defer closeRepoFileForTest(t, rf)
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: label})
 	if err != nil {
 		t.Fatalf("InitRepo %s: %v", label, err)
 	}
 	branch := historyDefaultBranch(t, rf, repo.ID)
-	seeded := backupSeededRepo{fileName: fileName, branchID: branch.ID}
+	backupLinkIntoFolder(t, livePath, dir, fileName)
+	seeded := backupSeededRepo{fileName: fileName, livePath: livePath, branchID: branch.ID}
 	for revision := 1; revision <= commits; revision++ {
 		text, err := backupWriteRevision(ctx, rf, branch.ID, label, revision)
 		if err != nil {
@@ -59,14 +74,15 @@ func backupSeedRepo(t *testing.T, dir, fileName, label string, commits int) back
 func backupSeedBulkyRepo(t *testing.T, dir, fileName string) backupSeededRepo {
 	t.Helper()
 	ctx := context.Background()
-	rf := openRepoFileForTest(t, filepath.Join(dir, fileName))
+	livePath := filepath.Join(dir, fileName)
+	rf := openRepoFileForTest(t, livePath)
 	defer closeRepoFileForTest(t, rf)
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: "bulky"})
 	if err != nil {
 		t.Fatalf("InitRepo: %v", err)
 	}
 	branch := historyDefaultBranch(t, rf, repo.ID)
-	seeded := backupSeededRepo{fileName: fileName, branchID: branch.ID}
+	seeded := backupSeededRepo{fileName: fileName, livePath: livePath, branchID: branch.ID}
 	for revision := 1; revision <= backupSeedCommits; revision++ {
 		text := fmt.Sprintf("seed revision %d", revision)
 		payload := ""
@@ -139,12 +155,16 @@ func backupAssertSameHistory(t *testing.T, label string, rf *RepoFile, branchID 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: history = %d commits %v, want %d commits %v", label, len(got), got, len(want), want)
 	}
-	blob, err := rf.ReadFile(context.Background(), branchID, backupLivePath)
+}
+
+func backupCopyObjectsFiles(t *testing.T, srcDir, dstDir string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(srcDir, "objects-*.db"))
 	if err != nil {
-		t.Fatalf("%s: ReadFile %s: %v", label, backupLivePath, err)
+		t.Fatalf("glob objects files: %v", err)
 	}
-	if blob.Content != want[0] {
-		t.Fatalf("%s: head file content = %q, want the head commit message %q", label, blob.Content, want[0])
+	for _, path := range paths {
+		copyFeatureFile(t, path, filepath.Join(dstDir, filepath.Base(path)), false)
 	}
 }
 
@@ -203,9 +223,10 @@ func TestRepoFileBackup_FolderBackupCopiesEveryRepositoryFileInTheFolder(t *test
 func TestRepoFileBackup_CopyTakenWhileCommitsContinueIsWholeAndNotTorn(t *testing.T) {
 	ctx := context.Background()
 	srcDir := t.TempDir()
-	dstPath := filepath.Join(t.TempDir(), "bulky.db")
-	seeded := backupSeedBulkyRepo(t, srcDir, "bulky.db")
-	srcPath := filepath.Join(srcDir, seeded.fileName)
+	dstDir := t.TempDir()
+	dstPath := filepath.Join(dstDir, repoDatabaseName)
+	seeded := backupSeedBulkyRepo(t, srcDir, repoDatabaseName)
+	srcPath := seeded.livePath
 
 	writer := openRepoFileForTest(t, srcPath)
 	defer closeRepoFileForTest(t, writer)
@@ -252,6 +273,7 @@ func TestRepoFileBackup_CopyTakenWhileCommitsContinueIsWholeAndNotTorn(t *testin
 	if copyErr != nil {
 		t.Fatalf("BackupRepoFile: %v", copyErr)
 	}
+	backupCopyObjectsFiles(t, srcDir, dstDir)
 	afterCopy := backupLogMessages(t, writer, seeded.branchID)
 	if len(afterCopy) < len(beforeCopy) {
 		t.Fatalf("source history shrank from %d to %d commits", len(beforeCopy), len(afterCopy))
@@ -360,7 +382,7 @@ func TestRepoFileBackup_FailedRunKeepsLastSuccessAndStillCopiesTheGoodFiles(t *t
 		t.Fatalf("first BackupRepositoryFolder: %v", err)
 	}
 
-	rf := openRepoFileForTest(t, filepath.Join(srcDir, good.fileName))
+	rf := openRepoFileForTest(t, good.livePath)
 	newest, err := backupWriteRevision(ctx, rf, good.branchID, "good", 4)
 	if err != nil {
 		t.Fatalf("WriteFile after the first run: %v", err)

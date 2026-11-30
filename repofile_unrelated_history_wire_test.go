@@ -26,7 +26,7 @@ func wireUnrelatedServer(t *testing.T) (*httptest.Server, *mwanachamagit.RepoFil
 	if err != nil {
 		t.Fatalf("LoadSpec: %v", err)
 	}
-	rf, err := mwanachamagit.OpenRepoFile(filepath.Join(t.TempDir(), "unrelated.db"), s, nil, nil, nil)
+	rf, err := mwanachamagit.OpenRepoFile(filepath.Join(t.TempDir(), "repo.db"), s, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("OpenRepoFile: %v", err)
 	}

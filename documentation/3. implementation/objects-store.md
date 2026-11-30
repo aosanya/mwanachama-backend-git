@@ -1,6 +1,6 @@
 # The objects store
 
-Hub issue G135, phase 2 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). The store holds object bytes by SHA in numbered database files next to `repo.db`. Nothing reads it yet: phase 3 (G136) wires the read and write paths through it.
+Hub issue G135, phase 2 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). The store holds object bytes by SHA in numbered database files next to `repo.db`. Phase 3 (G136) wires the read and write paths of a repository folder through it: see [file bytes](file-bytes.md).
 
 ## Files
 
@@ -8,7 +8,7 @@ Hub issue G135, phase 2 of the 40 MB split ([design](../2.%20design/repository-f
 |------|-------|
 | `objectstore.go` | `ObjectStore`, `OpenObjectStore`, `Close`, `Segments`, the errors, `ObjectsFilePath` |
 | `objectstore_put.go` | `Put`, the fit check, sealing and starting the next file, Bloom growth |
-| `objectstore_get.go` | `Get`, the newest-first walk over files whose filter says maybe |
+| `objectstore_get.go` | `Get` and `Size`, the newest-first walk over files whose filter says maybe |
 | `objectstore_query.go` | `QueryAll`, a query over every objects file, 10 attached at a time |
 | `objectstore_file.go` | the `object` table, opening and creating one objects file |
 | `objectstore_segments.go` | the `object_segment` table in `repo.db` |
@@ -21,6 +21,7 @@ Hub issue G135, phase 2 of the 40 MB split ([design](../2.%20design/repository-f
 store, err := OpenObjectStore(dir)
 err = store.Put(sha, kind, data)
 object, err := store.Get(sha)
+size, err := store.Size(sha)
 segments, err := store.Segments()
 err = store.QueryAll(query, args, merge)
 ```
@@ -45,11 +46,18 @@ Sealing writes one transaction in `repo.db`: the sealed row and the new row. The
 
 A sealed file is opened `mode=ro` and never written again, so git and the backup carry it once.
 
+## Several handles on one folder
+
+Phase 3 made it ordinary for two handles to hold the same folder: a second `RepoFile` on the same `repo.db` opens its own store. Two things keep them from hiding each other's objects.
+
+1. A store reads `PRAGMA data_version` on its `repo.db` connection before a `Put`, and reloads the segment table when another connection has committed since. A `Get` or `Size` that finds nothing reloads once and asks again, so an object another handle wrote a moment ago is found.
+2. The segment row is saved inside `BEGIN IMMEDIATE`, and the Bloom filter saved is the stored one with the new SHA added (rebuilt from the file only when the count has outgrown its room), never the handle's own copy. Two handles writing at once therefore cannot save a filter that lacks the other's SHA. A `Put` never runs inside a `repo.db` transaction of the manager, because it needs the write lock on `repo.db` itself: see [file bytes](file-bytes.md).
+
 ## The Bloom filter
 
 Ten bits an object and seven positions per SHA, taken from the SHA itself by double hashing, because a SHA is already uniform. A new file starts with room for 1,024 objects. When the count passes the room, the filter is rebuilt at twice the room from the SHAs in the file. A filter never answers no for an object that is in the file. Its false positive rate at full room is under 1%, and a false positive costs one lookup in a file that does not hold the SHA.
 
-`repo.db` is rewritten with the whole filter after each `Put`: a million-object file is 1.25 MB. If that proves too slow for a bulk import, the filter can be saved once per batch; that is a change to `recordWrite` only.
+`repo.db` is rewritten with the whole filter after each `Put`, in one immediate transaction: a million-object file is 1.25 MB. If that proves too slow for a bulk import, the filter can be saved once per batch; that is a change to `recordWrite` only.
 
 ## A missing file is an error
 
@@ -71,6 +79,6 @@ The caller merges across batches in Go. `merge` is called once per batch, so a r
 
 ## Tests
 
-`objectstore_rollover_test.go`, `objectstore_missing_test.go`, `objectstore_query_test.go`, `objectstore_full_test.go`, with helpers in `objectstore_helpers_test.go`. They use real SQLite files in `t.TempDir()` and 1 MB objects. Two unexported options exist for them: `withObjectFileLimit` makes a file hold one or two objects, so twelve files need twelve objects; `withObjectFootprint` makes the fit check say yes, so SQLite's own refusal is reached.
+`objectstore_rollover_test.go`, `objectstore_missing_test.go`, `objectstore_query_test.go`, `objectstore_full_test.go` and `objectstore_handles_test.go` (two handles on one folder, `Size`), with helpers in `objectstore_helpers_test.go`. They use real SQLite files in `t.TempDir()` and 1 MB objects. Two unexported options exist for them: `withObjectFileLimit` makes a file hold one or two objects, so twelve files need twelve objects; `withObjectFootprint` makes the fit check say yes, so SQLite's own refusal is reached.
 
 Run: `go test -run 'TestObject(Store|Bloom)_' .`

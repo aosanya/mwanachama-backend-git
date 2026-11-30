@@ -3,6 +3,7 @@ package mwanachamagit
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -15,8 +16,9 @@ const repoFileBusyTimeoutMillis = 10000
 
 type RepoFile struct {
 	GitManager
-	path string
-	sql  *sql.DB
+	path    string
+	sql     *sql.DB
+	objects *ObjectStore
 }
 
 func withSingleRepository() Option {
@@ -44,14 +46,46 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, fmt.Errorf("OpenRepoFile %s: provision: %w", path, err)
 	}
-	manager, err := NewGitManager(db, s, pub, locker, searcher, append(opts, withSingleRepository())...)
+	objects, bytesHome, err := openBlobBytes(path)
 	if err != nil {
 		_ = handle.Close()
 		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
 	}
-	return &RepoFile{GitManager: manager, path: path, sql: handle}, nil
+	manager, err := NewGitManager(db, s, pub, locker, searcher, append(opts, withSingleRepository(), withBlobBytes(bytesHome))...)
+	if err != nil {
+		closeObjectStore(objects)
+		_ = handle.Close()
+		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
+	}
+	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects}, nil
+}
+
+func openBlobBytes(path string) (*ObjectStore, blobBytes, error) {
+	if filepath.Base(path) != repoDatabaseName {
+		return nil, unconvertedBlobBytes{}, nil
+	}
+	store, err := OpenObjectStore(filepath.Dir(path))
+	if err != nil {
+		return nil, nil, err
+	}
+	return store, objectBlobBytes{store: store}, nil
+}
+
+func closeObjectStore(store *ObjectStore) {
+	if store != nil {
+		_ = store.Close()
+	}
 }
 
 func (r *RepoFile) Path() string { return r.path }
 
-func (r *RepoFile) Close() error { return r.sql.Close() }
+func (r *RepoFile) Close() error {
+	var objectsErr error
+	if r.objects != nil {
+		objectsErr = r.objects.Close()
+	}
+	if err := r.sql.Close(); err != nil {
+		return err
+	}
+	return objectsErr
+}

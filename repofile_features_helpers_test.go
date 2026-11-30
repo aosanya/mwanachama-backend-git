@@ -19,7 +19,7 @@ type featureFile struct {
 
 func newFeatureRepo(t *testing.T) (*RepoFile, models.Repository, models.Branch) {
 	t.Helper()
-	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), "feature.db"))
+	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), repoDatabaseName))
 	t.Cleanup(func() { _ = rf.Close() })
 	ctx := context.Background()
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: featureRepoName})
@@ -56,11 +56,18 @@ func writeFeatureFiles(t *testing.T, rf *RepoFile, branchID string, files []feat
 
 func copyClosedRepoFile(t *testing.T, srcPath string) string {
 	t.Helper()
-	dstPath := filepath.Join(t.TempDir(), filepath.Base(srcPath))
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		copyFeatureFile(t, srcPath+suffix, dstPath+suffix, suffix != "")
+	srcDir := filepath.Dir(srcPath)
+	dstDir := t.TempDir()
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", srcDir, err)
 	}
-	return dstPath
+	for _, entry := range entries {
+		if entry.Type().IsRegular() {
+			copyFeatureFile(t, filepath.Join(srcDir, entry.Name()), filepath.Join(dstDir, entry.Name()), false)
+		}
+	}
+	return filepath.Join(dstDir, filepath.Base(srcPath))
 }
 
 func copyFeatureFile(t *testing.T, src, dst string, optional bool) {

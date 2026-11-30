@@ -28,7 +28,7 @@ func conflictOpen(t *testing.T, pub *fakePublisher) (*RepoFile, models.Repositor
 	if pub != nil {
 		publisher = pub
 	}
-	rf, err := OpenRepoFile(filepath.Join(t.TempDir(), "conflict.db"), s, publisher, nil, nil)
+	rf, err := OpenRepoFile(filepath.Join(t.TempDir(), repoDatabaseName), s, publisher, nil, nil)
 	if err != nil {
 		t.Fatalf("OpenRepoFile: %v", err)
 	}

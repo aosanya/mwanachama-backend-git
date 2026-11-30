@@ -119,7 +119,7 @@ func transportManager(t *testing.T, rf *RepoFile) *gitManager {
 
 func newEmptyTransportFile(t *testing.T) (*RepoFile, *gitManager) {
 	t.Helper()
-	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), "transport.db"))
+	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), repoDatabaseName))
 	t.Cleanup(func() { _ = rf.Close() })
 	m := transportManager(t, rf)
 	t.Cleanup(func() { removeTransportClones(m) })

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
+	gogitplumbing "github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"gorm.io/gorm"
 )
@@ -28,7 +29,11 @@ func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd
 	branchRef, oldSHA, newSHA := cmd.Name.String(), cmd.Old.String(), cmd.New.String()
 	var indexed indexedPush
 	var branchID string
-	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	facts, err := m.storeFilePushBytes(ctx, snap, cmd.New)
+	if err != nil {
+		return err
+	}
+	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := takeWriteLock(tx, m.tables.Branches); err != nil {
 			return err
 		}
@@ -43,7 +48,7 @@ func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd
 		if indexed, err = scoped.indexPushedObjects(ctx, repo, repoRow, branchRef, oldSHA, newSHA); err != nil {
 			return err
 		}
-		if err = scoped.storePushedObjects(ctx, repo, repoRow, cmd.New); err != nil {
+		if err = scoped.storePushedObjects(ctx, repo, repoRow, cmd.New, facts); err != nil {
 			return err
 		}
 		branchID, err = scoped.movePushedBranch(ctx, repoRow, branchRef, oldSHA, indexed.head)
@@ -55,6 +60,14 @@ func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd
 	m.recordCommitInCatalog(ctx, repoRow.ID, indexed.head)
 	m.announcePush(ctx, repoRow, branchRef, newSHA, branchID, indexed, start)
 	return nil
+}
+
+func (m *gitManager) storeFilePushBytes(ctx context.Context, snap *fileSnapshot, tip gogitplumbing.Hash) (pushedBlobFacts, error) {
+	repo, err := gogit.Open(snap.storage.readingThrough(ctx, m), nil)
+	if err != nil {
+		return nil, err
+	}
+	return m.storePushedBlobBytes(ctx, repo, tip)
 }
 
 func takeWriteLock(tx *gorm.DB, table string) error {

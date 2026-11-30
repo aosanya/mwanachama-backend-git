@@ -16,11 +16,12 @@ const (
 		kind TEXT NOT NULL,
 		size INTEGER NOT NULL,
 		data BLOB NOT NULL)`
-	insertObjectSQL  = `INSERT OR IGNORE INTO object (sha, kind, size, data) VALUES (?, ?, ?, ?)`
-	selectObjectSQL  = `SELECT kind, size, data FROM object WHERE sha = ?`
-	existsObjectSQL  = `SELECT 1 FROM object WHERE sha = ?`
-	countObjectsSQL  = `SELECT count(*) FROM object`
-	selectAllShasSQL = `SELECT sha FROM object`
+	insertObjectSQL     = `INSERT OR IGNORE INTO object (sha, kind, size, data) VALUES (?, ?, ?, ?)`
+	selectObjectSQL     = `SELECT kind, size, data FROM object WHERE sha = ?`
+	existsObjectSQL     = `SELECT 1 FROM object WHERE sha = ?`
+	selectObjectSizeSQL = `SELECT size FROM object WHERE sha = ?`
+	countObjectsSQL     = `SELECT count(*) FROM object`
+	selectAllShasSQL    = `SELECT sha FROM object`
 )
 
 func parseObjectSHA(sha string) ([]byte, error) {

@@ -936,7 +936,7 @@ func TestRepoFileFeatures_SearchBlobs(t *testing.T) {
 		{ID: "b1", Path: "docs/guide.md", Name: "guide.md", Extension: "md", Snippet: "the guide", Score: 0.9},
 		{ID: "b2", Path: "src/main.go", Name: "main.go", Extension: "go", Score: 0.4},
 	}}
-	rf, err := OpenRepoFile(filepath.Join(t.TempDir(), "search.db"), s, nil, nil, searcher)
+	rf, err := OpenRepoFile(filepath.Join(t.TempDir(), repoDatabaseName), s, nil, nil, searcher)
 	if err != nil {
 		t.Fatalf("OpenRepoFile: %v", err)
 	}

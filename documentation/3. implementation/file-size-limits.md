@@ -10,7 +10,7 @@ Phase 1 of the 40 MB split (hub issue G133, strategy in [Splitting a repository 
 
 The pragma is not set on the connection `vacuumInto` opens for the nightly backup, and nobody should add it there: that connection only reads the source, and a source file already over the cap (an old repository) must still be copyable.
 
-While a file's bytes are stored twice (`data` as base64 and `content`), a file of about 14 MiB or more does not fit in one repository file. Phase 3 (G136) stores bytes once and lifts that.
+In a repository folder (a `repo.db` with its objects files) a file's bytes are stored once, raw, in the objects files, so `repo.db` no longer grows with file content and a file of any size up to 32 MiB fits: see [file bytes](file-bytes.md). The 40 MB cap still holds for `repo.db` and for each objects file. A `repo.db` outside a folder, and the shared-database manager, keep the bytes in the blob row as before.
 
 ## One file: 32 MiB
 
@@ -44,7 +44,7 @@ Hub issue G147. A fetch clones the branch with its full history, and a file over
 
 | Test file | Proves |
 |-----------|--------|
-| `repofile_database_cap_test.go` | The pragma reads 9765, a direct insert past the cap is refused, and 48 MiB of writes leave every `.db` at most 40,000,000 bytes with `ErrRepositoryFull` for the refused writes. |
+| `repofile_database_cap_test.go` | The pragma reads 9765, a direct insert past the cap is refused, and 48 MiB of writes into a repository folder roll over into a second objects file, read back whole, and leave every `.db` at most 40,000,000 bytes. |
 | `repofile_file_limit_test.go` | `WriteFile` over 32 MiB is refused with the branch unchanged, exactly 32 MiB is accepted, and a merge that would produce 36 MiB is refused with the default branch unchanged. |
 | `repofile_file_limit_transport_test.go` | A real `git push` of a 33 MiB file in a small pack is refused with the message and no branch row or blob row; import with the file on the default branch fails with nothing created; fetch of a branch holding it fails and keeps no head. |
 | `repofile_file_limit_pack_test.go` | A hand-built pack whose delta grows a 10-byte blob to 40 MB is refused. `git` itself never makes a delta larger than twice its base, so the pack is built by hand. The helper also builds the variant that carries the base blob in the pack, which the bare-clone handler needs: go-git cannot resolve a thin delta against an object already in the clone and answers 500 "reference delta not found". |

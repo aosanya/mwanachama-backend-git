@@ -366,27 +366,21 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 }
 
 func (m *gitManager) createBlobRow(ctx context.Context, req WriteFileRequest, encoding, now string) (models.Blob, plumbing.Hash, error) {
-	blobObj := &plumbing.MemoryObject{}
-	blobObj.SetType(plumbing.BlobObject)
-	blobW, _ := blobObj.Writer()
-	_, _ = blobW.Write([]byte(req.Content))
-	_ = blobW.Close()
-	blobR, _ := blobObj.Reader()
-	blobRaw, _ := io.ReadAll(blobR)
-	_ = blobR.Close()
-	blobHash := blobObj.Hash()
+	raw := []byte(req.Content)
+	blobHash := plumbing.ComputeHash(plumbing.BlobObject, raw)
 
 	blobRow := models.Blob{
 		SHA:       blobHash.String(),
 		Path:      req.Path,
 		Name:      fileName(req.Path),
 		Extension: fileExtension(req.Path),
-		Size:      int64(len(req.Content)),
+		Size:      int64(len(raw)),
 		Encoding:  encoding,
-		Content:   req.Content,
 		CreatedAt: now,
 	}
-	blobRow.Data = base64.StdEncoding.EncodeToString(blobRaw)
+	if err := m.storeBlobBytes(&blobRow, raw); err != nil {
+		return models.Blob{}, plumbing.ZeroHash, fmt.Errorf("WriteFile: %w", err)
+	}
 	ensureID(&blobRow)
 	if err := m.db.WithContext(ctx).Table(m.tables.Blobs).Create(&blobRow).Error; err != nil {
 		return models.Blob{}, plumbing.ZeroHash, fmt.Errorf("WriteFile: create blob: %w", err)
@@ -394,16 +388,6 @@ func (m *gitManager) createBlobRow(ctx context.Context, req WriteFileRequest, en
 	return blobRow, blobHash, nil
 }
 
-// ReadFile returns the content of path at the branch's HEAD commit.
-// It first checks whether the blob row already carries cached content.
-// If the content field is empty (stub blob created by FetchBranch), it reads
-// the content directly from the local full clone and caches it back into the
-// row.
-// Returns [ErrBranchNotFound] if the branch does not exist.
-// Returns [ErrFileNotFound] if the path is not present on the branch.
-// Returns [ErrBlobContentUnavailable] if the blob exists as a stub but the
-// local clone is unavailable; the caller should trigger [GitManager.FetchBranch]
-// and retry.
 func (m *gitManager) ReadFile(ctx context.Context, branchID, path string) (models.Blob, error) {
 	branch, err := m.GetBranch(ctx, branchID)
 	if err != nil {
@@ -417,6 +401,9 @@ func (m *gitManager) ReadFile(ctx context.Context, branchID, path string) (model
 		return models.Blob{}, fmt.Errorf("ReadFile: %w", err)
 	}
 
+	if err := m.fillBlobContent(&blob); err != nil {
+		return models.Blob{}, fmt.Errorf("ReadFile: %w", err)
+	}
 	if blob.Content == "" {
 		content, encoding, loadErr := m.loadBlobContentFromBareClone(ctx, branch, blob)
 		if loadErr != nil {

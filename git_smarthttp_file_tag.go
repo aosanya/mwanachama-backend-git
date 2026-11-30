@@ -99,6 +99,10 @@ func resolveTagTarget(repo *gogit.Repository, hash gogitplumbing.Hash) (tagTarge
 
 func (m *gitManager) recordFileTag(ctx context.Context, snap *fileSnapshot, cmd *packp.Command) error {
 	name := strings.TrimPrefix(cmd.Name.String(), tagRefPrefix)
+	facts, err := m.storeTaggedBytes(ctx, snap, cmd)
+	if err != nil {
+		return err
+	}
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := takeWriteLock(tx, m.tables.Branches); err != nil {
 			return err
@@ -118,11 +122,23 @@ func (m *gitManager) recordFileTag(ctx context.Context, snap *fileSnapshot, cmd 
 		if _, err := scoped.walkNewCommits(ctx, repo, target.commit, ""); err != nil {
 			return fmt.Errorf("index tagged commit: %w", err)
 		}
-		if err := scoped.storePushedObjects(ctx, repo, snap.repo, target.commit); err != nil {
+		if err := scoped.storePushedObjects(ctx, repo, snap.repo, target.commit, facts); err != nil {
 			return err
 		}
 		return scoped.createPushedTag(ctx, snap.repo.ID, name, target)
 	})
+}
+
+func (m *gitManager) storeTaggedBytes(ctx context.Context, snap *fileSnapshot, cmd *packp.Command) (pushedBlobFacts, error) {
+	repo, err := gogit.Open(snap.storage.readingThrough(ctx, m), nil)
+	if err != nil {
+		return nil, err
+	}
+	target, err := resolveTagTarget(repo, cmd.New)
+	if err != nil {
+		return nil, err
+	}
+	return m.storePushedBlobBytes(ctx, repo, target.commit)
 }
 
 func (m *gitManager) requireNewTag(ctx context.Context, repoID, name string) error {

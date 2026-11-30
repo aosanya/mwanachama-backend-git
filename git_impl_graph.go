@@ -236,6 +236,9 @@ func (m *gitManager) hydrateNodes(ctx context.Context, ids []string) ([]GraphNod
 	if err := db.Table(m.tables.Blobs).Where("id IN ? AND NOT deleted", ids).Find(&blobs).Error; err != nil {
 		return nil, err
 	}
+	if err := m.fillBlobContents(blobs); err != nil {
+		return nil, err
+	}
 	for _, r := range blobs {
 		byID[r.ID] = GraphNode{ID: r.ID, TypeID: "Blob", Properties: blobProps(r)}
 	}
@@ -271,13 +274,6 @@ func blobProps(r models.Blob) map[string]any {
 
 // ── SearchByKeywords ──────────────────────────────────────────────────────────
 
-// SearchByKeywords returns all Blob rows tagged (via tagged_with rows) with
-// the specified keywords. When Cascade is true each keyword is expanded to its
-// full descendant set before matching. MatchMode controls AND/OR semantics.
-//
-// Result nodes are formally all-Blob — matching what "tagged_with" edges
-// have always pointed at in practice, now made explicit by the flattened
-// schema (see this repo's CLAUDE.md).
 func (m *gitManager) SearchByKeywords(ctx context.Context, req SearchByKeywordsRequest) (GraphResult, error) {
 	branch, err := m.GetBranch(ctx, req.BranchID)
 	if err != nil {
@@ -334,6 +330,9 @@ func (m *gitManager) SearchByKeywords(ctx context.Context, req SearchByKeywordsR
 	if err := m.db.WithContext(ctx).Table(m.tables.Blobs).
 		Where("id IN ? AND NOT deleted", ids).Find(&rows).Error; err != nil {
 		return GraphResult{}, fmt.Errorf("SearchByKeywords: fetch blobs: %w", err)
+	}
+	if err := m.fillBlobContents(rows); err != nil {
+		return GraphResult{}, fmt.Errorf("SearchByKeywords: read bytes: %w", err)
 	}
 	nodes := make([]GraphNode, len(rows))
 	for i, r := range rows {
@@ -442,12 +441,6 @@ type blobWithLayer struct {
 	MaxLayer int
 }
 
-// QueryGraph returns up to req.Limit Blob nodes filtered across five dimensions
-// and sorted by descending signal layer. An empty request returns the top 50
-// highest-signal Blob nodes with all their inter-node edges.
-//
-// Replaces the entitygraph-era "load every Blob + every tagged_with edge into
-// memory, then filter/sort in Go" body with one aggregate SQL query.
 func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (GraphResult, error) {
 	branch, err := m.GetBranch(ctx, req.BranchID)
 	if err != nil {
@@ -477,8 +470,6 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 		Where("NOT b.deleted").
 		Where("b.id IN ?", reachable)
 
-	// file_types — suffix match on path, escaped so a caller-supplied value
-	// containing % or _ is matched literally rather than as a wildcard.
 	if len(req.FileTypes) > 0 {
 		or := m.db.Session(&gorm.Session{NewDB: true})
 		for _, ft := range req.FileTypes {
@@ -486,7 +477,6 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 		}
 		q = q.Where(or)
 	}
-	// folders — prefix match on path.
 	if len(req.Folders) > 0 {
 		or := m.db.Session(&gorm.Session{NewDB: true})
 		for _, f := range req.Folders {
@@ -502,14 +492,17 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 	}
 
 	var results []blobWithLayer
-	// Tie-break on b.id makes ordering deterministic — the old in-Go
-	// sort.Slice by max layer alone was not stable.
 	if err := q.Group("b.id").Order("max_layer DESC, b.id").Limit(limit).Find(&results).Error; err != nil {
 		return GraphResult{}, fmt.Errorf("QueryGraph: %w", err)
 	}
 
 	nodeIDs := make(map[string]bool, len(results))
 	nodes := make([]GraphNode, len(results))
+	for i := range results {
+		if err := m.fillBlobContent(&results[i].Blob); err != nil {
+			return GraphResult{}, fmt.Errorf("QueryGraph: read bytes: %w", err)
+		}
+	}
 	for i, r := range results {
 		nodeIDs[r.ID] = true
 		nodes[i] = GraphNode{ID: r.ID, TypeID: "Blob", Properties: blobProps(r.Blob)}

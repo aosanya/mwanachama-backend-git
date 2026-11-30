@@ -65,7 +65,7 @@ func TestRepoFile_CreatedRepoLivesInItsOwnFile(t *testing.T) {
 
 func TestRepoFile_OperationsWorkAgainstTheFile(t *testing.T) {
 	ctx := context.Background()
-	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), "a.db"))
+	rf := openRepoFileForTest(t, filepath.Join(t.TempDir(), repoDatabaseName))
 	defer closeRepoFileForTest(t, rf)
 
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: "widgets"})
@@ -166,7 +166,7 @@ func TestRepoFile_RefusesASecondRepository(t *testing.T) {
 
 func TestRepoFile_CopiedFileReadsTheSameHistory(t *testing.T) {
 	ctx := context.Background()
-	original := filepath.Join(t.TempDir(), "a.db")
+	original := filepath.Join(t.TempDir(), repoDatabaseName)
 
 	rf := openRepoFileForTest(t, original)
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: "widgets"})
@@ -198,14 +198,7 @@ func TestRepoFile_CopiedFileReadsTheSameHistory(t *testing.T) {
 	}
 	closeRepoFileForTest(t, rf)
 
-	bytesOfOriginal, err := os.ReadFile(original)
-	if err != nil {
-		t.Fatalf("read original: %v", err)
-	}
-	copied := filepath.Join(t.TempDir(), "copy-of-widgets.db")
-	if err := os.WriteFile(copied, bytesOfOriginal, 0o600); err != nil {
-		t.Fatalf("write copy: %v", err)
-	}
+	copied := copyClosedRepoFile(t, original)
 
 	cp := openRepoFileForTest(t, copied)
 	defer closeRepoFileForTest(t, cp)

@@ -1,12 +1,12 @@
 package mwanachamagit
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 
 	gogitplumbing "github.com/go-git/go-git/v5/plumbing"
@@ -122,35 +122,24 @@ func (s *lazyStorage) remember(hash gogitplumbing.Hash, obj *gogitplumbing.Memor
 }
 
 func (s *lazyStorage) blobOnDemand(hash gogitplumbing.Hash) (gogitplumbing.EncodedObject, error) {
-	var rows []struct {
-		N    int64
-		Tail string
+	size, err := s.m.blobBytes.size(hash.String())
+	if errors.Is(err, ErrObjectNotFound) {
+		if hash == gogitplumbing.ComputeHash(gogitplumbing.BlobObject, nil) && s.emptyBlobIndexed(hash) {
+			return &lazyBlob{storage: s, hash: hash}, nil
+		}
+		return nil, gogitplumbing.ErrObjectNotFound
 	}
-	err := s.m.db.WithContext(s.ctx).Table(s.m.tables.Blobs).
-		Select("length(data) AS n, substr(data, -2) AS tail").
-		Where("sha = ? AND (data <> '' OR size = 0)", hash.String()).Limit(1).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("read blob %s: %w", shortSHA(hash.String()), err)
-	}
-	if len(rows) == 0 {
-		return nil, gogitplumbing.ErrObjectNotFound
-	}
-	size, ok := decodedBase64Size(rows[0].N, rows[0].Tail)
-	if !ok {
-		return nil, gogitplumbing.ErrObjectNotFound
-	}
-	if size == 0 && hash != gogitplumbing.ComputeHash(gogitplumbing.BlobObject, nil) {
-		return nil, gogitplumbing.ErrObjectNotFound
 	}
 	return &lazyBlob{storage: s, hash: hash, size: size}, nil
 }
 
-func decodedBase64Size(encodedLength int64, tail string) (int64, bool) {
-	if encodedLength%4 != 0 {
-		return 0, false
-	}
-	padding := int64(strings.Count(tail, "="))
-	return encodedLength/4*3 - padding, true
+func (s *lazyStorage) emptyBlobIndexed(hash gogitplumbing.Hash) bool {
+	var found []string
+	err := s.m.db.WithContext(s.ctx).Table(s.m.tables.Blobs).
+		Where("sha = ? AND size = 0", hash.String()).Limit(1).Pluck("sha", &found).Error
+	return err == nil && len(found) > 0
 }
 
 type lazyBlob struct {
@@ -168,22 +157,30 @@ func (b *lazyBlob) Writer() (io.WriteCloser, error) {
 	return nil, errors.New("stored blob is read only")
 }
 func (b *lazyBlob) Reader() (io.ReadCloser, error) {
-	var rows []string
-	err := b.storage.m.db.WithContext(b.storage.ctx).Table(b.storage.m.tables.Blobs).
-		Where("sha = ?", b.hash.String()).Limit(1).Pluck("data", &rows).Error
+	raw, err := b.storedBytes()
 	if err != nil {
-		return nil, fmt.Errorf("read blob %s: %w", shortSHA(b.hash.String()), err)
+		return nil, err
 	}
-	if len(rows) == 0 {
-		return nil, gogitplumbing.ErrObjectNotFound
-	}
-	decoded := base64.NewDecoder(base64.StdEncoding, strings.NewReader(rows[0]))
 	return &verifiedBlobReader{
-		source: decoded,
+		source: bytes.NewReader(raw),
 		hasher: gogitplumbing.NewHasher(gogitplumbing.BlobObject, b.size),
 		want:   b.hash,
 		size:   b.size,
 	}, nil
+}
+
+func (b *lazyBlob) storedBytes() ([]byte, error) {
+	raw, err := b.storage.m.blobBytes.get(b.hash.String())
+	if errors.Is(err, ErrObjectNotFound) && b.size == 0 {
+		return nil, nil
+	}
+	if errors.Is(err, ErrObjectNotFound) {
+		return nil, gogitplumbing.ErrObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read blob %s: %w", shortSHA(b.hash.String()), err)
+	}
+	return raw, nil
 }
 
 type verifiedBlobReader struct {

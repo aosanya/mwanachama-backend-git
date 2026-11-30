@@ -2,7 +2,6 @@ package mwanachamagit
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,10 +93,10 @@ func TestDatabaseCap_ADirectInsertPastTheCapIsRefusedBySQLite(t *testing.T) {
 	requireEveryDatabaseWithinTheCap(t, dir)
 }
 
-func TestDatabaseCap_FilesWrittenPastTheCapAreRefusedPlainlyAndTheFileStaysWithinIt(t *testing.T) {
+func TestDatabaseCap_FilesWrittenPastOneDatabaseFileGoToTheNextObjectsFileAndEveryFileStaysWithinTheCap(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	rf := openRepoFileForTest(t, filepath.Join(dir, "cap.db"))
+	rf := openRepoFileForTest(t, filepath.Join(dir, repoDatabaseName))
 	defer closeRepoFileForTest(t, rf)
 	repo, err := rf.InitRepo(ctx, CreateRepoRequest{Name: "full"})
 	if err != nil {
@@ -109,33 +108,29 @@ func TestDatabaseCap_FilesWrittenPastTheCapAreRefusedPlainlyAndTheFileStaysWithi
 	}
 	branch := branches[0]
 
-	var first string
-	var refusals []error
+	contents := map[string]string{}
 	for i := 0; i < capFillFileCount; i++ {
 		path := fmt.Sprintf("bulk/file-%02d.txt", i)
-		content := bigText(int64(i+1), capFillFileBytes)
-		if _, err := rf.WriteFile(ctx, WriteFileRequest{BranchID: branch.ID, Path: path, Content: content}); err != nil {
-			refusals = append(refusals, err)
-			continue
-		}
-		if first == "" {
-			first = path
+		contents[path] = bigText(int64(i+1), capFillFileBytes)
+		if _, err := rf.WriteFile(ctx, WriteFileRequest{BranchID: branch.ID, Path: path, Content: contents[path]}); err != nil {
+			t.Fatalf("WriteFile %s: %v", path, err)
 		}
 	}
 
-	if len(refusals) == 0 {
-		t.Fatalf("wrote %d MiB of files and none was refused", capFillFileCount*capFillFileBytes>>20)
-	}
-	for _, err := range refusals {
-		if !errors.Is(err, ErrRepositoryFull) {
-			t.Errorf("refusal = %v, want ErrRepositoryFull", err)
+	for path, want := range contents {
+		blob, err := rf.ReadFile(ctx, branch.ID, path)
+		if err != nil || blob.Content != want {
+			t.Errorf("%s does not read back after %d MiB were written (error %v)", path, capFillFileCount*capFillFileBytes>>20, err)
 		}
 	}
-	if first == "" {
-		t.Fatal("not one file fitted")
+	objectsFiles := 0
+	for path := range databaseFilesUnder(t, dir) {
+		if strings.HasPrefix(filepath.Base(path), "objects-") {
+			objectsFiles++
+		}
 	}
-	if _, err := rf.ReadFile(ctx, branch.ID, first); err != nil {
-		t.Errorf("a file written before the cap cannot be read: %v", err)
+	if objectsFiles < 2 {
+		t.Errorf("%d MiB of files filled %d objects files, want at least 2", capFillFileCount*capFillFileBytes>>20, objectsFiles)
 	}
 	requireEveryDatabaseWithinTheCap(t, dir)
 }
