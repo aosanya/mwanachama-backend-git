@@ -166,9 +166,15 @@ func (m *gitManager) DeleteRepo(ctx context.Context, repoID string) error {
 		return fmt.Errorf("DeleteRepo: %w", err)
 	}
 
-	if err := m.db.WithContext(ctx).Table(m.tables.Branches).
-		Where("repository_id = ?", repo.ID).Update("deleted", true).Error; err != nil {
-		return fmt.Errorf("DeleteRepo: delete branches: %w", err)
+	err = m.inHeadTransaction(ctx, func(s *gitManager) error {
+		if err := s.db.WithContext(ctx).Table(m.tables.Branches).
+			Where("repository_id = ?", repo.ID).Update("deleted", true).Error; err != nil {
+			return fmt.Errorf("DeleteRepo: delete branches: %w", err)
+		}
+		return s.forgetEveryHeadFile(ctx)
+	})
+	if err != nil {
+		return err
 	}
 	if err := m.db.WithContext(ctx).Table(m.tables.Tags).
 		Where("repository_id = ?", repo.ID).Update("deleted", true).Error; err != nil {

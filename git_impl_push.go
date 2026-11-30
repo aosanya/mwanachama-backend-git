@@ -169,6 +169,10 @@ func (m *gitManager) movePushedBranch(ctx context.Context, repoRow models.Reposi
 }
 
 func (m *gitManager) moveBranchHeadIfUnmoved(ctx context.Context, branchID string, head models.Commit, oldSHA string) error {
+	previous, err := m.headOfBranch(ctx, branchID)
+	if err != nil {
+		return err
+	}
 	updates := map[string]any{"head_commit_id": head.ID, "updated_at": models.NowRFC3339()}
 	if head.SHA != "" {
 		updates["sha"] = head.SHA
@@ -181,7 +185,7 @@ func (m *gitManager) moveBranchHeadIfUnmoved(ctx context.Context, branchID strin
 	if result.RowsAffected == 0 {
 		return errStalePush
 	}
-	return nil
+	return m.indexHeadMove(ctx, branchID, previous, head.ID, "")
 }
 
 func (m *gitManager) announcePush(ctx context.Context, repoRow models.Repository, branchRef, newSHA, branchID string, indexed indexedPush, start time.Time) {

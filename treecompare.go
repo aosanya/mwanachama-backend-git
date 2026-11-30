@@ -92,7 +92,22 @@ func entryIndex(entries []object.TreeEntry) map[string]object.TreeEntry {
 	return index
 }
 
+type fileChangeFunc func(path, oldSHA, newSHA string)
+
 func (r *treeReader) diffTrees(fromSHA, toSHA, prefix string, out *[]FileDiff) error {
+	return r.changedFiles(fromSHA, toSHA, prefix, func(path, oldSHA, newSHA string) {
+		operation := "modified"
+		switch {
+		case oldSHA == "":
+			operation = "added"
+		case newSHA == "":
+			operation = "deleted"
+		}
+		*out = append(*out, FileDiff{Path: path, Operation: operation})
+	})
+}
+
+func (r *treeReader) changedFiles(fromSHA, toSHA, prefix string, emit fileChangeFunc) error {
 	if fromSHA == toSHA {
 		return nil
 	}
@@ -117,19 +132,19 @@ func (r *treeReader) diffTrees(fromSHA, toSHA, prefix string, out *[]FileDiff) e
 		t, inTo := to[name]
 		path := joinTreePath(prefix, name)
 		if inFrom && inTo && f.Mode == filemode.Dir && t.Mode == filemode.Dir {
-			if err := r.diffTrees(f.Hash.String(), t.Hash.String(), path, out); err != nil {
+			if err := r.changedFiles(f.Hash.String(), t.Hash.String(), path, emit); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := r.diffEntries(f, inFrom, t, inTo, path, out); err != nil {
+		if err := r.changedEntries(f, inFrom, t, inTo, path, emit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *treeReader) diffEntries(f object.TreeEntry, inFrom bool, t object.TreeEntry, inTo bool, path string, out *[]FileDiff) error {
+func (r *treeReader) changedEntries(f object.TreeEntry, inFrom bool, t object.TreeEntry, inTo bool, path string, emit fileChangeFunc) error {
 	fromFiles, err := r.filesOf(f, inFrom, path)
 	if err != nil {
 		return err
@@ -139,15 +154,13 @@ func (r *treeReader) diffEntries(f object.TreeEntry, inFrom bool, t object.TreeE
 		return err
 	}
 	for p, sha := range toFiles {
-		if before, ok := fromFiles[p]; !ok {
-			*out = append(*out, FileDiff{Path: p, Operation: "added"})
-		} else if before != sha {
-			*out = append(*out, FileDiff{Path: p, Operation: "modified"})
+		if before, ok := fromFiles[p]; !ok || before != sha {
+			emit(p, fromFiles[p], sha)
 		}
 	}
-	for p := range fromFiles {
+	for p, sha := range fromFiles {
 		if _, ok := toFiles[p]; !ok {
-			*out = append(*out, FileDiff{Path: p, Operation: "deleted"})
+			emit(p, sha, "")
 		}
 	}
 	return nil

@@ -147,7 +147,7 @@ func requirePushedIndex(t *testing.T, s fileGitServer, work, branch, branchID, w
 	requireIndexed(t, s.rf, branchID, when)
 }
 
-func TestHeadFile_APushOfANewBranchOfMainAndADeleteByPushKeepTheRowsRight(t *testing.T) {
+func TestHeadFile_APushOfNewBranchesAndADeleteByPushKeepTheRowsRight(t *testing.T) {
 	s := newFileGitServer(t)
 	work := s.clone(t)
 	transportGit(t, work, "checkout", "-b", "topic")
@@ -161,10 +161,10 @@ func TestHeadFile_APushOfANewBranchOfMainAndADeleteByPushKeepTheRowsRight(t *tes
 	transportGit(t, work, "push", "origin", "topic")
 	requirePushedIndex(t, s, work, "topic", topic, "after pushing more commits")
 
-	transportGit(t, work, "checkout", "main")
-	transportCommit(t, work, "from main.md", "main\n", "change main")
-	transportGit(t, work, "push", "origin", "main")
-	requirePushedIndex(t, s, work, "main", s.main, "after pushing main")
+	transportGit(t, work, "checkout", "-b", "second", "main")
+	transportCommit(t, work, "from second.md", "second\n", "start a second branch of main")
+	transportGit(t, work, "push", "origin", "second")
+	requirePushedIndex(t, s, work, "second", mustBranchID(t, s, "second"), "after pushing a second branch of main")
 
 	transportGit(t, work, "push", "origin", "--delete", "topic")
 	requireDropped(t, s.rf, topic, "after deleting topic by push")

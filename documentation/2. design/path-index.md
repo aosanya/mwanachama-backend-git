@@ -1,34 +1,40 @@
 # head_file: a path index of the files at each live branch head
 
-Hub issue G145, phase 11 of the 40 MB split ([split design](repository-file-split.md), "Decided 2026-11-27"). It follows [trees and commits](../3.%20implementation/trees-and-commits.md) and [index history files](../3.%20implementation/index-history-files.md). Not built.
+Hub issue G145, phase 11 of the 40 MB split ([split design](repository-file-split.md), "Decided 2026-11-27"). It follows [trees and commits](../3.%20implementation/trees-and-commits.md) and [index history files](../3.%20implementation/index-history-files.md). Built in the order at the end of this page. The three owner answers of section 9 (Q-65, Q-66, Q-67) are applied.
 
 Code was read as committed at `072f79c`. Another change to graph query, keyword search, edge copy and the push path was uncommitted at that time. Points marked **Recheck** depend on it.
 
 ## 1. Tables
 
 ```sql
-CREATE TABLE IF NOT EXISTS head_file (
-  branch_id TEXT NOT NULL,
-  path      TEXT NOT NULL,
-  blob_sha  BLOB NOT NULL,
-  PRIMARY KEY (branch_id, path)) WITHOUT ROWID;
-
 CREATE TABLE IF NOT EXISTS head_file_branch (
-  branch_id      TEXT PRIMARY KEY,
+  branch_key     INTEGER PRIMARY KEY,
+  branch_id      TEXT NOT NULL UNIQUE,
   head_commit_id TEXT NOT NULL,
   tree_sha       TEXT NOT NULL,
   row_count      INTEGER NOT NULL,
   bytes          INTEGER NOT NULL,
   no_room        INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS head_file (
+  branch_key INTEGER NOT NULL,
+  path       TEXT NOT NULL,
+  blob_sha   BLOB NOT NULL,
+  PRIMARY KEY (branch_key, path)) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS head_file_folded ON head_file (branch_key, lower(path));
 ```
 
 | Column | Meaning |
 |--------|---------|
-| `path` | The full path from the root, `/` between names, bytes as git has them. Default `BINARY` order. |
+| `branch_key` | A short integer for the branch (Q-67). `head_file` repeats it in every row instead of the branch id. |
+| `path` | The full path from the root, `/` between names, bytes as git has them. Default `BINARY` order. This is the exact key, so two files whose names differ only in capitals are two rows. |
 | `blob_sha` | 20 bytes. Blob rows hold hex text, so a join uses `lower(hex(blob_sha))`. |
 | `head_commit_id`, `tree_sha` | The head and root tree that the rows describe |
-| `bytes` | Estimate: the sum of path length plus 85 |
-| `no_room` | 1 when the branch is left out for size. It then has no `head_file` rows. |
+| `bytes` | Estimate: 110 plus twice the path length for each row. The second index holds the path again. |
+| `no_room` | 1 when the branch has no rows because the file is nearly full. `row_count` and `bytes` then keep the estimate the branch had. |
+
+The second index, `head_file_folded`, answers a folder search without regard to capitals (Q-65). `lower()` of SQLite changes the letters A to Z only, as `LIKE` did, so an accented capital still has to match in case. The index adds about as much as the key does to each row.
 
 A file is every entry that `isWalkedFile` accepts: not a folder and not a submodule. Mode is not stored.
 
@@ -41,7 +47,7 @@ A branch is **fresh** when its `head_file_branch` row has `no_room = 0` and the 
 | In `git.blueprint.json`, with the per-repository prefix | Every domain spec must name two new roles. The shared database gets the tables. `spec.Migrate` has no `WITHOUT ROWID`. |
 | Beside the blueprint, as fixed names, like `object_segment` and `history_segment` | **Chosen.** `repo.db` holds one repository, so no prefix is needed. |
 
-They are created when a `RepoFile` on `repo.db` is opened, next to `createHistorySegmentTable`. The manager gets a nil-able handle, as `m.history` is. The shared database and the old single-file layout have no tables and no index work.
+They are created when a `RepoFile` on `repo.db` is opened, next to `createHistorySegmentTable`. The manager gets a nil-able handle, `headIndex`, as `m.history` is. The shared database and the old single-file layout have no tables and no index work.
 
 The history move copies only commits, commit parents, trees and the two link tables, so `head_file` never leaves `repo.db`. Backup copies it inside `repo.db`.
 
@@ -49,23 +55,23 @@ The history move copies only commits, commit parents, trees and the two link tab
 
 ### A folder is a range
 
-`folders` means "path starts with this text". `docs/des` matches `docs/design/a.md`, as today. Keep that.
+`folders` means "path starts with this text, whatever the capitals". `docs/des` matches `docs/design/a.md` and `Docs/Design/a.md`, as today (Q-65).
 
 | Prefix | Condition |
 |--------|-----------|
 | Empty (the root) | No path condition |
-| Any other `p` | `path >= p AND path < upper(p)` |
-| `p` made only of `0xFF` bytes | `path >= p` |
+| Any other `p`, with its letters A to Z made small | `lower(path) >= p AND lower(path) < upper(p)` |
+| `p` made only of `0xFF` bytes | `lower(path) >= p` |
 
 `upper(p)`: remove trailing `0xFF` bytes, then add 1 to the last byte. SQLite compares these values byte by byte, so the result need not be valid UTF-8. Valid UTF-8 never holds `0xFF`, so for such a prefix it is one added to the last byte. `docs/design/` gives `docs/design0`.
 
 Checked in a scratch SQLite test (not committed): 8,924 random paths and 3,009 prefixes, with accented letters, an emoji, `U+10FFFF`, bytes `0xFE` and `0xFF`, `%`, `_` and the empty prefix. No difference from `strings.HasPrefix`.
 
-The query plan for the range is `SEARCH ... PRIMARY KEY (branch_id=? AND path>? AND path<?)`. For `LIKE` it is `(branch_id=?)` only.
+The query plan for the range is a `SEARCH` on `head_file_folded`. For `LIKE` it is the branch only. An exact path is a `SEARCH` on the primary key.
 
-`LIKE` also ignores the case of ASCII letters: `docs/%` matched `Docs/a`, the range did not. It did not match `ÉTE/a` for `éte/%`. So the range changes today's answer in a repository folder. See open point 1.
+`LIKE` ignores the case of ASCII letters, and so does `lower()`, so the answer does not change in a repository folder. It did not match `ÉTE/a` for `éte/%`, and the range does not either.
 
-Several folders: drop a prefix that starts with another prefix in the list, then take one `SELECT` per prefix joined by `UNION ALL`. No file comes twice and each part uses the key.
+Several folders: make every prefix small, drop a prefix that starts with another prefix in the list, then take one `SELECT` per prefix joined by `UNION ALL`. No file comes twice and each part uses the key.
 
 ### Suffix and file_types
 
@@ -138,6 +144,8 @@ Use the phase 10 comparison: a `treeReader` and the walk of `diffTrees` (`treeco
 
 An index step that fails for any of these reasons never fails the head move.
 
+The step opens the trees of the changed path again, on the old side and on the new side. A one-file write in a folder two levels down opens four more trees than before; the number does not grow with the files in the repository (`graph_head_files_test.go` holds the bounds).
+
 ## 5. Size
 
 ### Measured
@@ -193,13 +201,17 @@ A full database cannot be survived with a savepoint. In a scratch test, a loop o
 | C. No budget, drop when full | Index everything; drop it all on a full error or a failed move | No number to choose | Repeated drop and rebuild. The move runs on every write first. |
 | D. A separate file for the index | Its own 40 MB | No pressure on `repo.db` | No single transaction with the head. Against the decided design. |
 
-### Recommended: A, with three guards
+### Decided: rule C, with a rebuild point well below the drop point (Q-66)
 
-1. **Budget.** Before the index step writes, add the estimated change. Past 6,000,000, a non-default branch is marked `no_room` and loses its rows. The default branch first removes other branches, largest first. A default too large by itself is marked `no_room`.
-2. **Room in the file.** A branch is added only if used bytes plus its estimate stay under 30,000,000. A branch marked `no_room` is tried again only on a later head move, when used bytes plus its estimate are under 20,000,000 and the budget allows it. This stops a build and drop loop.
-3. **The index leaves first.** Before the history move lowers the protected depth below 50, it deletes all `head_file` rows and marks every branch `no_room`.
+Every live branch keeps its list until the main file is nearly full. Then no branch keeps it.
 
-If the head-move transaction answers "database is full": run today's move and retry, and if it is full again, retry with the index step replaced by "delete this branch's rows and row". `ErrRepositoryFull` is then answered only when it would be answered without the index.
+1. **Drop point.** Before the index step writes, it adds its estimated change to the used bytes of `repo.db` (pages less free pages). Past 30,000,000, the step deletes every list and marks every branch `no_room`. The branch being moved keeps its row, with the estimate.
+2. **Rebuild point.** A branch marked `no_room` is tried again only at a later head move of its own, when used bytes plus its estimate are under 20,000,000. The gap of 10,000,000 stops a build and drop loop.
+3. **The lists leave first.** Before the history move lowers the protected depth below 50, it deletes every list and marks every branch `no_room`, so the drop always comes before the move.
+
+If a transaction that moves a head answers "database is full", it is run again with the index step replaced by "delete every list". The history move that the caller runs on a second full answer then finds room, because the lists are gone. `ErrRepositoryFull` is answered only when it would be answered without the index.
+
+A branch that has no row, whose head is not empty and for which no fresh list can be copied, stays unindexed until the default branch is rebuilt (section 6).
 
 The move running on every write because of blob rows alone exists today. This phase does not fix it. It must only not cause it.
 
@@ -263,14 +275,12 @@ There is no new error, field or message. Log lines for the operator may name the
 
 ## 9. Open points for the owner
 
-| # | Question | Options | Recommended |
-|---|----------|---------|-------------|
-| 1 | Someone searches the folder `Docs/` but it is written `docs/`. What should they get? | A. Nothing: capitals must match, as git treats names. Folder search is fast. B. The files, as today. Folder search then reads every file name on the branch. | A |
-| 2 | A very large repository cannot keep a quick file list for every branch. Which branches keep it? | A. Main first, then others while there is room. B. Main only for large repositories. C. All, until nearly full, then none. | A |
-| 3 | May the quick list use a short number for each branch? It is then about a third smaller than the agreed shape. | A. Yes, use a short number. B. No, keep the agreed shape. | A |
-| 4 | A repository of about 100,000 files does not fit today, with or without the list. Must we support it now? | A. Not now; record the limit. B. Yes; open a separate piece of work. | A |
-
-If point 3 is A, `head_file_branch` gets an integer `branch_key` with a unique `branch_id`, and `head_file` is keyed on `(branch_key, path)`.
+| # | Question | Answer |
+|---|----------|--------|
+| 1 (Q-65) | Someone searches the folder `Docs/` but it is written `docs/`. What should they get? | The files, as today. The exact key stays, so two files that differ only in capitals are both listed. A second index answers the search. |
+| 2 (Q-66) | Which branches keep the quick list in a very large repository? | All, until the main file is nearly full, then none. The rebuild point is well below the drop point and the drop comes before the history move. |
+| 3 (Q-67) | May the list use a short number for each branch? | Yes, a short integer. |
+| 4 | A repository of about 100,000 files does not fit today, with or without the list. Must we support it now? | Not answered. The page recommends: not now, and record the limit. |
 
 ## Order of build
 

@@ -53,6 +53,10 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "blob bytes", err)
 	}
+	if err := createHeadFileTablesFor(path, handle); err != nil {
+		_ = handle.Close()
+		return nil, openRepoFileFailed(path, "head files", err)
+	}
 	history, err := openHistoryFiles(path, handle)
 	if err != nil {
 		closeObjectStore(objects)
@@ -65,7 +69,11 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "file search", err)
 	}
-	manager, err := NewGitManager(db, s, pub, locker, searcher, append(opts, withSingleRepository(), withBlobBytes(bytesHome), withHistoryFiles(history))...)
+	opts = append(opts, withSingleRepository(), withBlobBytes(bytesHome), withHistoryFiles(history))
+	if filepath.Base(path) == repoDatabaseName {
+		opts = append(opts, withHeadFileIndex())
+	}
+	manager, err := NewGitManager(db, s, pub, locker, searcher, opts...)
 	if err != nil {
 		closeObjectStore(objects)
 		_ = handle.Close()
@@ -76,7 +84,27 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "history files", err)
 	}
+	if err := removeHeadFilesOfGoneBranches(manager); err != nil {
+		closeObjectStore(objects)
+		_ = handle.Close()
+		return nil, openRepoFileFailed(path, "head files", err)
+	}
 	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects, history: history}, nil
+}
+
+func createHeadFileTablesFor(path string, handle *sql.DB) error {
+	if filepath.Base(path) != repoDatabaseName {
+		return nil
+	}
+	return createHeadFileTables(handle)
+}
+
+func removeHeadFilesOfGoneBranches(manager GitManager) error {
+	m, ok := manager.(*gitManager)
+	if !ok {
+		return nil
+	}
+	return m.removeHeadFilesOfGoneBranches(context.Background())
 }
 
 func finishHalfDoneMoves(manager GitManager) error {

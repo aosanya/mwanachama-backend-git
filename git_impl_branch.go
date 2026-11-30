@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 
 	"gorm.io/gorm"
 
@@ -58,8 +59,17 @@ func (m *gitManager) CreateBranch(ctx context.Context, req CreateBranchRequest) 
 	}
 	row.RepositoryID = repo.ID
 	ensureID(&row)
-	if err := m.db.WithContext(ctx).Table(m.tables.Branches).Create(&row).Error; err != nil {
-		return models.Branch{}, fmt.Errorf("CreateBranch: create: %w", err)
+	err = m.inHeadTransaction(ctx, func(s *gitManager) error {
+		if err := s.db.WithContext(ctx).Table(m.tables.Branches).Create(&row).Error; err != nil {
+			return fmt.Errorf("CreateBranch: create: %w", err)
+		}
+		if row.HeadCommitID == "" {
+			return nil
+		}
+		return s.indexHeadMove(ctx, row.ID, "", row.HeadCommitID, sourceBranch.ID)
+	})
+	if err != nil {
+		return models.Branch{}, err
 	}
 	return row, nil
 }
@@ -128,11 +138,14 @@ func (m *gitManager) DeleteBranch(ctx context.Context, branchID string) error {
 	// branch row so no dangling edges are left behind.
 	m.deleteDocEdgesForBranch(ctx, branchID, branch.HeadCommitID)
 
-	if err := m.db.WithContext(ctx).Table(m.tables.Branches).
-		Where("id = ?", branchID).Update("deleted", true).Error; err != nil {
-		return fmt.Errorf("DeleteBranch: %w", err)
-	}
-	return nil
+	err = m.inHeadTransaction(ctx, func(s *gitManager) error {
+		if err := s.db.WithContext(ctx).Table(m.tables.Branches).
+			Where("id = ?", branchID).Update("deleted", true).Error; err != nil {
+			return fmt.Errorf("DeleteBranch: %w", err)
+		}
+		return s.forgetHeadFiles(ctx, branchID)
+	})
+	return err
 }
 
 func (m *gitManager) MergeBranch(ctx context.Context, branchID string) (models.Branch, error) {
@@ -183,6 +196,7 @@ func (m *gitManager) mergeBranch(ctx context.Context, branchID string) (models.B
 		return models.Branch{}, fmt.Errorf("MergeBranch: advance default head: %w", plainWriteError(lockErr))
 	}
 
+	m.forgetMergedHeadFiles(ctx, sourceBranch)
 	m.replicateDocEdges(ctx, sourceBranch.ID, defaultBranchEntity.ID, sourceBranch.HeadCommitID)
 
 	m.publish(ctx, TopicBranchMerged, BranchMergedPayload{
@@ -360,6 +374,9 @@ func (m *gitManager) updateBranchHead(ctx context.Context, branchID, newCommitID
 	if err != nil {
 		return models.Branch{}, fmt.Errorf("advanceBranchHead: get commit: %w", err)
 	}
+	if err := m.requireHeadUnmoved(ctx, branchID, onlyFrom); err != nil {
+		return models.Branch{}, err
+	}
 
 	now := models.NowRFC3339()
 	updates := map[string]any{
@@ -370,16 +387,26 @@ func (m *gitManager) updateBranchHead(ctx context.Context, branchID, newCommitID
 		updates["sha"] = commitRow.SHA
 	}
 
-	q := m.db.WithContext(ctx).Table(m.tables.Branches).Where("id = ?", branchID)
-	if onlyFrom != nil {
-		q = q.Where("COALESCE(head_commit_id, '') = ?", *onlyFrom)
-	}
-	result := q.Updates(updates)
-	if result.Error != nil {
-		return models.Branch{}, fmt.Errorf("advanceBranchHead: update: %w", result.Error)
-	}
-	if onlyFrom != nil && result.RowsAffected == 0 {
-		return models.Branch{}, ErrMergeConcurrencyConflict
+	err = m.inHeadTransaction(ctx, func(s *gitManager) error {
+		previous, err := s.headOfBranch(ctx, branchID)
+		if err != nil {
+			return err
+		}
+		q := s.db.WithContext(ctx).Table(m.tables.Branches).Where("id = ?", branchID)
+		if onlyFrom != nil {
+			q = q.Where("COALESCE(head_commit_id, '') = ?", *onlyFrom)
+		}
+		result := q.Updates(updates)
+		if result.Error != nil {
+			return fmt.Errorf("advanceBranchHead: update: %w", result.Error)
+		}
+		if onlyFrom != nil && result.RowsAffected == 0 {
+			return ErrMergeConcurrencyConflict
+		}
+		return s.indexHeadMove(ctx, branchID, previous, newCommitID, "")
+	})
+	if err != nil {
+		return models.Branch{}, err
 	}
 
 	branch, err := m.GetBranch(ctx, branchID)
@@ -388,4 +415,14 @@ func (m *gitManager) updateBranchHead(ctx context.Context, branchID, newCommitID
 	}
 	m.recordCommitInCatalog(ctx, branch.RepositoryID, commitRow)
 	return branch, nil
+}
+
+func (m *gitManager) forgetMergedHeadFiles(ctx context.Context, merged models.Branch) {
+	if merged.IsDefault {
+		return
+	}
+	err := m.inHeadTransaction(ctx, func(s *gitManager) error { return s.forgetHeadFiles(ctx, merged.ID) })
+	if err != nil {
+		log.Printf("[head-file] branch %s: list of its files not dropped after the merge: %v", merged.ID, err)
+	}
 }

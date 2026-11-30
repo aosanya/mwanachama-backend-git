@@ -420,15 +420,15 @@ func opensDuringMerge(t *testing.T, files int, tagged bool) int {
 func TestGraphHeadFiles_AMergeWithNoTagsOrReferencesOpensTheTreesOfTheChangeOnly(t *testing.T) {
 	small, large := opensDuringMerge(t, 16, false), opensDuringMerge(t, 256, false)
 	t.Logf("trees opened by MergeBranch with no tags: %d at 16 files, %d at 256 files", small, large)
-	if small != large || large > 4 {
-		t.Errorf("MergeBranch opened %d trees at 16 files and %d at 256 files, want the same number and at most 4", small, large)
+	if small != large || large > 8 {
+		t.Errorf("MergeBranch opened %d trees at 16 files and %d at 256 files, want the same number and at most 8", small, large)
 	}
 }
 
 func TestGraphHeadFiles_AMergeWithTagsStreamsTheHeadOnceForTheEdgeCopy(t *testing.T) {
 	small, large := opensDuringMerge(t, 16, true), opensDuringMerge(t, 256, true)
 	t.Logf("trees opened by MergeBranch with a tag on the branch: %d at 16 files, %d at 256 files", small, large)
-	if limit := 1 + 16 + 4; large > limit {
+	if limit := 1 + 16 + 4 + 4; large > limit {
 		t.Errorf("MergeBranch with a tag opened %d trees at 256 files, want at most %d (the 16 folders of the head, the root and the merge)", large, limit)
 	}
 }
@@ -460,7 +460,7 @@ func TestGraphHeadFiles_AWriteAndADeleteOpenOnlyTheTreesOnTheirPath(t *testing.T
 	if smallWrite != largeWrite || smallDelete != largeDelete {
 		t.Errorf("trees opened grow with the file count: write %d then %d, delete %d then %d", smallWrite, largeWrite, smallDelete, largeDelete)
 	}
-	if largeWrite > 5 || largeDelete > 7 {
-		t.Errorf("trees opened in 16 folders: write %d, delete %d, want at most 5 and 7 (the trees on the path)", largeWrite, largeDelete)
+	if largeWrite > 9 || largeDelete > 11 {
+		t.Errorf("trees opened in 16 folders: write %d, delete %d, want at most 9 and 11 (the trees on the path, read again on each side by the list of files at the head)", largeWrite, largeDelete)
 	}
 }

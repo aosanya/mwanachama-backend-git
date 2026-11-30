@@ -2,11 +2,13 @@ package mwanachamagit
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +35,19 @@ func beforeHeadMoves(t *testing.T, m *gitManager, take func() bool, during func(
 	t.Helper()
 	err := m.db.Callback().Update().Before("gorm:begin_transaction").Register("headrace:before", func(db *gorm.DB) {
 		values, ok := db.Statement.Dest.(map[string]any)
-		if !ok || values["head_commit_id"] == nil || !take() {
+		if !ok || values["head_commit_id"] == nil {
+			return
+		}
+		if _, inTransaction := db.Statement.ConnPool.(*sql.Tx); inTransaction || !take() {
+			return
+		}
+		during()
+	})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	err = m.db.Callback().Query().Before("gorm:query").Register("headrace:peek", func(db *gorm.DB) {
+		if db.Statement.Table != m.tables.Branches || !slices.Equal(db.Statement.Selects, []string{"head_commit_id"}) || !take() {
 			return
 		}
 		during()

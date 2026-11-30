@@ -77,6 +77,16 @@ func (m *gitManager) storeFilePushBytes(ctx context.Context, snap *fileSnapshot,
 }
 
 func (m *gitManager) inWriteTransaction(ctx context.Context, write func(scoped *gitManager) error) error {
+	err := m.runWriteTransaction(ctx, write)
+	if m.headIndex != nil && !m.headDropOnly && databaseIsFull(err) {
+		dropping := *m
+		dropping.headDropOnly = true
+		err = dropping.runWriteTransaction(ctx, write)
+	}
+	return err
+}
+
+func (m *gitManager) runWriteTransaction(ctx context.Context, write func(scoped *gitManager) error) error {
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := takeWriteLock(tx, m.tables.Branches); err != nil {
 			return err

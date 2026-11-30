@@ -204,6 +204,11 @@ func (mv *historyMover) indexTables() []moveTable {
 func (mv *historyMover) run(ctx context.Context) error {
 	for _, depth := range protectedCommitDepths() {
 		mv.depth = depth
+		if depth < historyProtectedDepth {
+			if err := mv.dropHeadFileLists(ctx); err != nil {
+				return err
+			}
+		}
 		if err := mv.protect(ctx, depth); err != nil {
 			return err
 		}
@@ -565,4 +570,16 @@ func (mv *historyMover) finishSegment(ctx context.Context, seg historySegment) e
 		return mv.deleteHeld(ctx, seg)
 	}
 	return mv.vacuum(ctx, seg)
+}
+
+func (mv *historyMover) dropHeadFileLists(ctx context.Context) error {
+	if mv.m.headIndex == nil {
+		return nil
+	}
+	for _, statement := range []string{"DELETE FROM head_file", "UPDATE head_file_branch SET no_room = 1"} {
+		if _, err := mv.exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }
