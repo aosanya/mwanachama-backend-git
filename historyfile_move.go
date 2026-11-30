@@ -576,7 +576,7 @@ func (mv *historyMover) dropHeadFileLists(ctx context.Context) error {
 	if mv.m.headIndex == nil {
 		return nil
 	}
-	for _, statement := range []string{"DELETE FROM head_file", "UPDATE head_file_branch SET no_room = 1"} {
+	for _, statement := range []string{"DELETE FROM head_file_fold", "DELETE FROM head_file", "UPDATE head_file_branch SET no_room = 1"} {
 		if _, err := mv.exec(ctx, statement); err != nil {
 			return err
 		}
