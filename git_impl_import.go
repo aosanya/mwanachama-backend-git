@@ -42,8 +42,12 @@ const (
 // this import job.  If the directory already exists (e.g., from a previous
 // failed run) it is removed and recreated so that PlainClone always starts
 // with an empty target.
+func clonesRoot() string {
+	return filepath.Join(os.TempDir(), "mwanachama-backend-git-clones")
+}
+
 func cloneRootDir(jobID string) (string, error) {
-	base := filepath.Join(os.TempDir(), "mwanachama-backend-git-clones", jobID)
+	base := filepath.Join(clonesRoot(), jobID)
 	if err := os.RemoveAll(base); err != nil {
 		return "", fmt.Errorf("cloneRootDir remove stale %s: %w", base, err)
 	}

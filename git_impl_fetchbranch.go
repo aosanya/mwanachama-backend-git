@@ -172,6 +172,13 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 		return
 	}
 
+	older, releaseCopies, err := m.carryOverOlderCopy(ctx, repoID, newCloneDir)
+	if err != nil {
+		fail(plainCloneError(err).Error())
+		return
+	}
+	defer releaseCopies()
+
 	head, err := m.storeFetchedBranch(ctx, fetchedBranch{
 		jobID: jobID, repoID: repoID, branchID: branchID, cloneDir: newCloneDir, repo: repo, ref: ref,
 	})
@@ -180,6 +187,8 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 		return
 	}
 	copyIsKept = true
+	removeSupersededCopy(older, newCloneDir)
+	releaseCopies()
 
 	bg := context.Background()
 	m.recordCommitInCatalog(bg, repoID, head)
