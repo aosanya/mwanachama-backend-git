@@ -150,6 +150,16 @@ An import looks every branch up by repository and name, never by name alone: the
 
 The repository's database has one connection, so every other read and write on that repository, a job status poll included, waits while the fetch transaction runs. No move runs in the middle of it for the same reason.
 
+Measured on 2026-11-30 (hub issue ISS-292, TD-7341) on temporary folders, with a status check, a file read and a save on another branch repeated every 5 ms while the fetch ran. Most of a fetch is the clone, which holds nothing; only the transaction that records the rows makes the others wait, and it grows with the number of commits, about 52 µs a commit:
+
+| Fetched branch | Whole fetch | Longest wait of a status check, read or save | Failed |
+|----------------|------------:|---------------------------------------------:|-------:|
+| 3,000 commits, 400 files | 1.7 s | 0.15 s | 0 |
+| 10,000 commits, 3,000 files | 7.8 s | 0.56 s | 0 |
+| 20,000 commits, 3,000 files | 15.2 s | 1.05 s | 0 |
+
+So reads and status checks were not changed (TD-7342 not needed). A branch of about 190,000 commits would hold the repository for the 10 s busy timeout, after which a save is answered as busy. `TestWhileALargeFetchIsRecordedReadsSavesAndStatusChecksStillAnswer` (`git_impl_fetchbranch_hold_test.go`) runs the first row and fails if any of them fails or waits over 2 s.
+
 A commit that came by fetch has no repository id, no recorded bytes and, but for the tip, no tree. Its row moves like any other commit row once no live ref reaches it within the protected depth (section 2), so the commit rows of earlier fetches free room for the next fetch. A fetch whose own commit rows do not fit in the room a move can free is still refused: the rows of one fetch are written in one transaction.
 
 The accepted cost (owner answer Q-75, option A): the update of `storePushedObjects` finds no row in `repo.db` for a commit that has moved. A later push on top of fetched history therefore does not fill the trees and bytes of those old commits, and walks that history again on every push. Files at an old fetched commit that a push has not filled stay unreadable, as they were before the push. Commits still in `repo.db` are filled by a push as before. `TestHistoryFetch_FetchesOneAfterTheOtherAreEachTakenWhenTheirCommitRowsPassTheRoomTheMoveFrees` holds the rule.
