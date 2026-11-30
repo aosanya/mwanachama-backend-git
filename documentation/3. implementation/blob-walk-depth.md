@@ -24,4 +24,4 @@ Checked on 2026-11-30 against the five repository databases in `git-repositories
 
 ## Separate defect found on the way
 
-When the default branch holds a subfolder written by a tool `WriteFile`, a later push to another branch reuses that folder's tree row by sha and path (`upsertTreeIdempotent` in `git_impl_push.go`). `WriteFile` links blobs to the root tree only, so the reused row has no files and the folder reads as empty on the pushed branch, at any depth. It is not part of G134 and is not fixed here.
+When the default branch holds a subfolder written by a tool `WriteFile`, a later push to another branch reuses that folder's tree row by sha and path (`upsertTreeIdempotent` in `git_impl_push.go`). `WriteFile` links blobs to the root tree only, so the reused row has no files and the folder reads as empty on the pushed branch, at any depth. It is not part of G134. It is fixed under G146, see [pushed-subfolder-tree-reuse.md](pushed-subfolder-tree-reuse.md).
