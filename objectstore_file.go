@@ -44,7 +44,7 @@ func (s *ObjectStore) createObjectsFile(number int) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create objects file %d: %w", number, err)
 	}
-	if _, err := db.Exec(createObjectTableSQL); err != nil {
+	if err := createObjectTables(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create objects file %d: %w", number, err)
 	}
@@ -86,8 +86,22 @@ func (s *ObjectStore) fileHandle(segment *objectSegmentRow) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open objects file %d: %w", segment.number, err)
 	}
+	if mode == objectstoreModeReadWrite {
+		if err := createObjectTables(db); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open objects file %d: %w", segment.number, err)
+		}
+	}
 	s.files[segment.number] = db
 	return db, nil
+}
+
+func createObjectTables(db *sql.DB) error {
+	if _, err := db.Exec(createObjectTableSQL); err != nil {
+		return err
+	}
+	_, err := db.Exec(createFullTextTableSQL)
+	return err
 }
 
 func countObjects(db *sql.DB) (int64, error) {

@@ -17,7 +17,7 @@ const (
 	objectTextTestFileCap        = 40000000
 	objectTextTestVocabulary     = 4000
 	objectTextTestFillObjects    = 40
-	objectTextTestMostInFirst    = 29
+	objectTextTestMostInFirst    = 30
 	objectTextTestFullLimit      = 520 * repoFilePageBytes
 	objectTextTestSmallBinary    = objectTextTestMillionBytes
 	objectTextTestMatchTemplate  = "SELECT o.sha FROM %[1]s.object_fts JOIN %[1]s.object o ON o.id = object_fts.rowid WHERE object_fts MATCH ?"
@@ -156,7 +156,7 @@ func TestObjectText_FilesFilledWithTextStayUnderTheCapAndTheNextFileStarts(t *te
 		t.Fatalf("the first file must be sealed and a second must start, got %+v", segments)
 	}
 	if segments[0].ObjectCount > objectTextTestMostInFirst {
-		t.Fatalf("a text object counts as 1.35 times its size, so a file holds at most %d of these, the first holds %d", objectTextTestMostInFirst, segments[0].ObjectCount)
+		t.Fatalf("text with its index is about 1.3 times its size, so a file holds at most %d of these, the first holds %d", objectTextTestMostInFirst, segments[0].ObjectCount)
 	}
 	for _, segment := range segments {
 		size, err := statObjectstoreTestFile(ObjectsFilePath(dir, segment.Number))

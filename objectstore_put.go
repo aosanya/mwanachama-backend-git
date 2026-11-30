@@ -44,8 +44,8 @@ func (s *ObjectStore) Put(sha, kind string, data []byte) error {
 		if err != nil {
 			return err
 		}
-		if used+s.footprint(len(data)) <= s.maxFileBytes {
-			_, err = db.Exec(insertObjectSQL, key, kind, len(data), data)
+		if used+s.footprint(fitBasisBytes(data)) <= s.maxFileBytes {
+			err = insertObject(db, key, kind, data)
 			if err == nil {
 				return s.recordWrite(active, db, key)
 			}
