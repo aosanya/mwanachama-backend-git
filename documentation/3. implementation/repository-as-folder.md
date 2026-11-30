@@ -74,7 +74,7 @@ The cache key is the path of `repo.db` (or of the single file), so the limit cou
 ## Not done here
 
 - Converting a single-file repository: G139.
-- Backup and restore of a folder: G138. `BackupRepositoryFolder` still lists `.db` files and skips subfolders.
+- Backup and restore of a folder: G138, see [backup of repository folders](repository-folder-backup.md).
 - The objects store behind `RepoFile`: G136.
 
 ## Tests

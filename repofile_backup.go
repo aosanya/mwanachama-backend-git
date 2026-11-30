@@ -109,22 +109,31 @@ func backupEveryRepoFile(ctx context.Context, srcDir, dstDir string, status *Bac
 	}
 	var failures []error
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() || filepath.Ext(entry.Name()) != repoFileExtension {
-			continue
+		switch {
+		case entry.Type().IsRegular() && filepath.Ext(entry.Name()) == repoFileExtension:
+			failures = append(failures, backupOneFile(ctx, srcDir, dstDir, entry.Name(), "", status)...)
+		case entry.IsDir():
+			failures = append(failures, backupRepositoryDirectory(ctx, srcDir, dstDir, entry.Name(), status)...)
 		}
-		dstPath := filepath.Join(dstDir, entry.Name())
-		if err := BackupRepoFile(ctx, filepath.Join(srcDir, entry.Name()), dstPath); err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		info, err := os.Stat(dstPath)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("BackupRepositoryFolder: %w", err))
-			continue
-		}
-		status.Files = append(status.Files, BackupFileStatus{Name: entry.Name(), Bytes: info.Size()})
 	}
 	return failures
+}
+
+func backupOneFile(ctx context.Context, srcDir, dstDir, fileName, statusPrefix string, status *BackupStatus) []error {
+	dstPath := filepath.Join(dstDir, fileName)
+	if err := BackupRepoFile(ctx, filepath.Join(srcDir, fileName), dstPath); err != nil {
+		return []error{err}
+	}
+	return recordBackedUpFile(dstPath, statusPrefix+fileName, status)
+}
+
+func recordBackedUpFile(dstPath, statusName string, status *BackupStatus) []error {
+	info, err := os.Stat(dstPath)
+	if err != nil {
+		return []error{fmt.Errorf("BackupRepositoryFolder: %w", err)}
+	}
+	status.Files = append(status.Files, BackupFileStatus{Name: statusName, Bytes: info.Size()})
+	return nil
 }
 
 func joinFailureMessages(failures []error) string {
