@@ -45,7 +45,7 @@ A base64 file written through `WriteFile` keeps its behaviour exactly: the git o
 | Merge (`loadMergeSide`) | `fillBlobContent` before the mergeable-text test. |
 | Graph results (`GetNeighborhood`, `SearchByKeywords`, `QueryGraph`) | `fillBlobContent` on each blob node, so `content` is in the result as before. |
 | Clone and fetch serving (`git_smarthttp_file_lazy.go`) | `blobOnDemand` asks the store for the size; `lazyBlob.Reader` returns the raw bytes through the same hash-checking reader. No base64 decoding. A blob the store lacks is not served, except the empty blob that a row of size 0 names. |
-| Blob search | Unchanged: `SearchBlobs` calls the configured `BlobSearcher`. Full-text search over the objects files is G144. |
+| Blob search | `SearchBlobs` calls the configured `BlobSearcher`. A repository folder searches its objects files with `RepositoryFolderSearcher`: see [full-text search](full-text-search.md). |
 
 `content` is rebuilt from raw bytes like this: bytes with a NUL byte or invalid UTF-8 become base64 text with encoding `base64`; any other bytes become the text, keeping encoding `base64` when the row says so (the base64 text of a `WriteFile` binary) and `utf-8` otherwise.
 

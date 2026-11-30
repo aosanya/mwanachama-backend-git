@@ -16,7 +16,13 @@ const (
 	objectAllSelectForm   = "SELECT %d AS segment, id, sha, kind, size, data FROM %s.object"
 )
 
+type batchStatement func(aliases []string, numbers []int) (string, []any)
+
 func (s *ObjectStore) QueryAll(query string, args []any, merge func(*sql.Rows) error) error {
+	return s.queryEachBatch(func([]string, []int) (string, []any) { return query, args }, merge)
+}
+
+func (s *ObjectStore) queryEachBatch(statement batchStatement, merge func(*sql.Rows) error) error {
 	numbers, err := s.existingFileNumbers()
 	if err != nil {
 		return err
@@ -31,7 +37,7 @@ func (s *ObjectStore) QueryAll(query string, args []any, merge func(*sql.Rows) e
 	defer db.Close()
 	for start := 0; start < len(numbers); start += objectsFileMaxAttached {
 		end := min(start+objectsFileMaxAttached, len(numbers))
-		if err := s.queryBatch(db, numbers[start:end], query, args, merge); err != nil {
+		if err := s.queryBatch(db, numbers[start:end], statement, merge); err != nil {
 			return err
 		}
 	}
@@ -54,7 +60,7 @@ func (s *ObjectStore) existingFileNumbers() ([]int, error) {
 	return numbers, nil
 }
 
-func (s *ObjectStore) queryBatch(db *sql.DB, numbers []int, query string, args []any, merge func(*sql.Rows) error) error {
+func (s *ObjectStore) queryBatch(db *sql.DB, numbers []int, statement batchStatement, merge func(*sql.Rows) error) error {
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -81,6 +87,7 @@ func (s *ObjectStore) queryBatch(db *sql.DB, numbers []int, query string, args [
 		return err
 	}
 	defer func() { _, _ = conn.ExecContext(ctx, dropObjectAllViewSQL) }()
+	query, args := statement(aliases, numbers)
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err

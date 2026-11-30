@@ -14,6 +14,7 @@ Hub issue G135, phase 2 of the 40 MB split ([design](../2.%20design/repository-f
 | `objectstore_segments.go` | the `object_segment` table in `repo.db` |
 | `objectstore_bloom.go` | the Bloom filter |
 | `objectstore_sqlite.go` | URI and pragma building, size of an open file |
+| `objectstore_text.go`, `objectstore_search.go` | the full-text index and search of G144: see [full-text search](full-text-search.md) |
 
 ## Calls
 
@@ -30,7 +31,7 @@ err = store.QueryAll(query, args, merge)
 
 ## What is stored
 
-`objects-NNNN.db` holds `object(id integer primary key, sha blob unique, kind text, size integer, data blob)`. The bytes are written as given, never compressed, so text stays searchable. `id` is an integer and `sha` unique so the full-text table of phase 2b (G144) can use them. A row is written once and never changed.
+`objects-NNNN.db` holds `object(id integer primary key, sha blob unique, kind text, size integer, data blob)`. The bytes are written as given, never compressed, so text stays searchable. `id` is an integer and `sha` unique so the full-text table `object_fts` can use them ([full-text search](full-text-search.md)). A row is written once and never changed.
 
 `repo.db` gets one table, `object_segment(number, object_count, bytes, sealed, bloom)`, created when the store opens. The module's own spec does not mention it; the store creates it with `CREATE TABLE IF NOT EXISTS`.
 
