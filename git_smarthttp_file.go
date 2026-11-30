@@ -188,6 +188,10 @@ func (h *fileSmartHTTP) receivePack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.bufferAllowedPack(w, req, capped, limit) {
+		return
+	}
+
 	status, err := sess.ReceivePack(r.Context(), req)
 	if capped.tripped {
 		writeReceiveStatus(w, pushTooLargeStatus(limit, req))
@@ -200,6 +204,27 @@ func (h *fileSmartHTTP) receivePack(w http.ResponseWriter, r *http.Request) {
 	}
 	h.indexAccepted(r.Context(), snap, req, status)
 	writeReceiveStatus(w, status)
+}
+
+func (h *fileSmartHTTP) bufferAllowedPack(w http.ResponseWriter, req *packp.ReferenceUpdateRequest, capped *cappedBody, pushCap int64) bool {
+	if req.Packfile == nil {
+		return true
+	}
+	pack, err := io.ReadAll(req.Packfile)
+	if capped.tripped {
+		writeReceiveStatus(w, pushTooLargeStatus(pushCap, req))
+		return false
+	}
+	if err != nil {
+		http.Error(w, "malformed receive-pack request: "+err.Error(), http.StatusBadRequest)
+		return false
+	}
+	if packHoldsObjectOver(pack, h.m.fileLimit()) {
+		writeReceiveStatus(w, fileInPushTooLargeStatus(h.m.fileLimit(), req))
+		return false
+	}
+	req.Packfile = io.NopCloser(bytes.NewReader(pack))
+	return true
 }
 
 func isPostBufferProbe(body *bufio.Reader) bool {

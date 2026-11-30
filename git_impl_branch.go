@@ -178,7 +178,7 @@ func (m *gitManager) mergeBranch(ctx context.Context, branchID string) (models.B
 				WorkflowRunID:    sourceBranch.WorkflowRunID,
 			})
 		}
-		return models.Branch{}, fmt.Errorf("MergeBranch: advance default head: %w", lockErr)
+		return models.Branch{}, fmt.Errorf("MergeBranch: advance default head: %w", plainWriteError(lockErr))
 	}
 
 	m.replicateDocEdges(ctx, sourceBranch.ID, defaultBranchEntity.ID, sourceBranch.HeadCommitID)

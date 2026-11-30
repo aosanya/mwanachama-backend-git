@@ -134,7 +134,7 @@ someone else. This is the model Fossil uses.
 | 3 | One server process owns all the files of an agency. |
 | 4 | Concurrent writers each work on their own branch and merge into the default branch. A merge combines the changes when it can, and returns `ErrMergeConcurrencyConflict` only when the default head moved between reading and writing (outside the module's lock). Branches, merge requests and the ref lock already exist. |
 | 5 | A repository holds anything the agency produces: source, documents, reports. |
-| 6 | There is no file size limit for now. |
+| 6 | No database file grows past 40,000,000 bytes: every connection sets `max_page_count` to 9765 pages of 4096 bytes, and a refused write is `ErrRepositoryFull`. No single file is over 32 MiB on any write path (write, merge, push, import, fetch); `WithMaxFileSize` changes that number. Replaces "no file size limit" (G133, phase 1 of [Splitting a repository over database files](repository-file-split.md)). |
 | 7 | The list of repositories is catalog entries, one per repository, in a catalog instance of the agency. |
 | 8 | Catalog wins: a `.db` file with no catalog entry is ignored until it is registered, and the module refuses to open it. |
 | 9 | Nothing is migrated. No repositories exist yet; the first is created after the build, to test it. |
@@ -158,9 +158,11 @@ How a merge keeps both sides, which decision 4 relies on: [How a merge works](me
   Measured by G62 and re-measured after G72: a median of 347 (10 agents) and 247
   (30 agents) commits plus merges per second without `-race` on the test
   machine, and no `SQLITE_BUSY` at 30 agents.
-- **No size limit.** One very large file holds that repository's writer while
-  it commits, and the file grows with every version of it. The limit is a
-  deliberate later change.
+- **A 40 MB file and a 32 MiB file.** The database file stops at 40,000,000
+  bytes and a file stops at 32 MiB (decision 6). Until the objects files of
+  phase 3 exist a file's bytes are stored twice, so a repository holds roughly
+  14 MiB of file bytes in one file. One very large file still holds that
+  repository's writer while it commits.
 - **Two-step delete.** Removing a repository means removing the file and its
   catalog entry. `RepositoryFolder.Delete` does both in one call (G61). The
   module refuses a file with no entry.

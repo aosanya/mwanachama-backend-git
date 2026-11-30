@@ -9,6 +9,8 @@ import (
 
 var errPushTooLarge = errors.New("push body is over the limit")
 
+var errObjectTooLarge = errors.New("object is over the limit")
+
 type cappedBody struct {
 	source  io.Reader
 	left    int64
@@ -38,7 +40,14 @@ func (c *cappedBody) Read(p []byte) (int, error) {
 }
 
 func pushTooLargeStatus(limit int64, req *packp.ReferenceUpdateRequest) *packp.ReportStatus {
-	message := pushTooLargeMessage(limit)
+	return refusalStatus(pushTooLargeMessage(limit), req)
+}
+
+func fileInPushTooLargeStatus(limit int64, req *packp.ReferenceUpdateRequest) *packp.ReportStatus {
+	return refusalStatus(fileInPushTooLargeMessage(limit), req)
+}
+
+func refusalStatus(message string, req *packp.ReferenceUpdateRequest) *packp.ReportStatus {
 	status := packp.NewReportStatus()
 	status.UnpackStatus = message
 	if req == nil {

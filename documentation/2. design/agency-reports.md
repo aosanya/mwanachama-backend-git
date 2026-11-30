@@ -29,8 +29,8 @@ this with two instances in one SQLite database.
 are unchanged. `WithMaxFileSize(bytes)` sets the largest file `WriteFile`
 accepts; base64 content is measured decoded, as the bytes the file holds. A
 larger write is refused with `ErrFileTooLarge` (413 on the route table) before
-anything is stored. With no option, or a limit of zero or less, there is no
-limit: the module does not pick a number for the host.
+anything is stored. With no option, or a limit of zero or less, the limit is
+32 MiB (G133, [file size limits](../3.%20implementation/file-size-limits.md)).
 
 ## Not built here
 

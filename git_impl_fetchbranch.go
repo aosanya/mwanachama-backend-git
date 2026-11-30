@@ -179,6 +179,11 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 		return
 	}
 
+	if err := m.refuseOversizedFiles(repo, ref.Hash()); err != nil {
+		fail(err.Error())
+		return
+	}
+
 	seenSHAs := make(map[string]bool)
 	if err := m.walkCommitsOnly(ctx, repo, ref, seenSHAs); err != nil {
 		if ctx.Err() != nil {

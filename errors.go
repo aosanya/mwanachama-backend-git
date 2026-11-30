@@ -65,3 +65,5 @@ var ErrSourceBranchRequired = errors.New("source_branch_id is required")
 var ErrRepositoryNotRegistered = errors.New("repository file has no catalog entry")
 
 var ErrImportNeedsRepositoryFile = errors.New("importing a repository is not supported on per-repository files")
+
+var ErrRepositoryFull = errors.New("the repository is full: its database file has reached the 40 MB limit")

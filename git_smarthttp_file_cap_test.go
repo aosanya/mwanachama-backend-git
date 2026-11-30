@@ -90,6 +90,7 @@ func TestGitPushCap_APushJustOverThirtyTwoMiBIsRefusedWithAPlainMessageAndNothin
 
 func TestGitPushCapGuard_APushOfTwentyMiBIsStillAcceptedAndCloneable(t *testing.T) {
 	s := newFileGitServer(t)
+	liftDatabaseCap(t, s.rf)
 	work := s.clone(t)
 	transportGit(t, work, "checkout", "-b", "large")
 	tip := commitRandomFile(t, work, "large.bin", 20<<20)
@@ -104,6 +105,7 @@ func TestGitPushCapGuard_APushOfTwentyMiBIsStillAcceptedAndCloneable(t *testing.
 
 func TestGitPushCapGuard_APushJustUnderThirtyTwoMiBIsAcceptedAndCloneable(t *testing.T) {
 	s := newFileGitServer(t)
+	liftDatabaseCap(t, s.rf)
 	work := s.clone(t)
 	transportGit(t, work, "checkout", "-b", "edge")
 	tip := commitRandomFile(t, work, "edge.bin", pushCapBytes-pushCapMargin)

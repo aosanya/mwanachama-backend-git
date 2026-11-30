@@ -163,7 +163,7 @@ func (m *gitManager) commitPathChange(ctx context.Context, req WriteFileRequest,
 		return nil
 	})
 	if lockErr != nil {
-		return models.Commit{}, lockErr
+		return models.Commit{}, plainWriteError(lockErr)
 	}
 	return result, nil
 }

@@ -35,6 +35,7 @@ func newBigFileGitServer(t *testing.T) fileGitServer {
 	t.Helper()
 	transportRequireGit(t)
 	rf, repo, mainBranch := newFeatureRepo(t)
+	liftDatabaseCap(t, rf)
 	ctx := context.Background()
 	for i := 0; i < bigFileCount; i++ {
 		_, err := rf.WriteFile(ctx, WriteFileRequest{

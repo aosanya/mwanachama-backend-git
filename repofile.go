@@ -31,8 +31,7 @@ func OpenRepoFile(
 	searcher BlobSearcher,
 	opts ...Option,
 ) (*RepoFile, error) {
-	dsn := fmt.Sprintf("%s?_pragma=busy_timeout(%d)", path, repoFileBusyTimeoutMillis)
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(repoFileDSN(path)), &gorm.Config{})
 	if err != nil {
 		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
 	}

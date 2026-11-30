@@ -6,6 +6,7 @@ import (
 )
 
 const (
+	defaultMaxFileBytes = 32 << 20
 	defaultMaxPushBytes = 32 << 20
 	bytesPerMiB         = 1 << 20
 )
@@ -20,6 +21,13 @@ func WithMaxPushSize(bytes int64) Option {
 	return func(m *gitManager) { m.maxPush = bytes }
 }
 
+func (m *gitManager) fileLimit() int64 {
+	if m.maxFile > 0 {
+		return m.maxFile
+	}
+	return defaultMaxFileBytes
+}
+
 func (m *gitManager) pushLimit() int64 {
 	if m.maxPush > 0 {
 		return m.maxPush
@@ -27,20 +35,28 @@ func (m *gitManager) pushLimit() int64 {
 	return defaultMaxPushBytes
 }
 
-func pushTooLargeMessage(limit int64) string {
-	size := fmt.Sprintf("%d byte", limit)
+func sizeLabel(limit int64) string {
 	if limit%bytesPerMiB == 0 {
-		size = fmt.Sprintf("%d MiB", limit/bytesPerMiB)
+		return fmt.Sprintf("%d MiB", limit/bytesPerMiB)
 	}
-	return fmt.Sprintf("this push is over the %s limit; push fewer files at a time", size)
+	return fmt.Sprintf("%d byte", limit)
+}
+
+func pushTooLargeMessage(limit int64) string {
+	return fmt.Sprintf("this push is over the %s limit; push fewer files at a time", sizeLabel(limit))
+}
+
+func fileTooLargeError(path string, limit int64) error {
+	return fmt.Errorf("%w: %s is over the %s limit", ErrFileTooLarge, path, sizeLabel(limit))
+}
+
+func fileInPushTooLargeMessage(limit int64) string {
+	return fmt.Sprintf("a file in this push is over the %s limit; push smaller files", sizeLabel(limit))
 }
 
 func (m *gitManager) checkFileSize(req WriteFileRequest) error {
-	if m.maxFile <= 0 {
-		return nil
-	}
-	if contentSize(req) > m.maxFile {
-		return ErrFileTooLarge
+	if contentSize(req) > m.fileLimit() {
+		return fileTooLargeError(req.Path, m.fileLimit())
 	}
 	return nil
 }

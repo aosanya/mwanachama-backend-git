@@ -59,7 +59,9 @@ func TestReceivePackProbe_AThreeMiBRandomFilePushesAndClonesBackIdentical(t *tes
 }
 
 func TestReceivePackProbe_ATwentyMiBRandomFilePushesAndClonesBackIdentical(t *testing.T) {
-	pushRandomFile(t, newFileGitServer(t), 20<<20)
+	s := newFileGitServer(t)
+	liftDatabaseCap(t, s.rf)
+	pushRandomFile(t, s, 20<<20)
 }
 
 func TestReceivePackProbe_ABodyOfExactlyFourZerosGetsAnEmptyOK(t *testing.T) {

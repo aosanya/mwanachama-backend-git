@@ -82,5 +82,8 @@ func pushFailureMessage(err error) string {
 	if errors.As(err, &refusal) {
 		return refusal.Error()
 	}
+	if databaseIsFull(err) {
+		return ErrRepositoryFull.Error()
+	}
 	return "the hub could not record this push: " + err.Error()
 }

@@ -152,11 +152,11 @@ func TestTheHostSetsTheFileSizeLimit(t *testing.T) {
 	}
 }
 
-func TestNoLimitUnlessTheHostSetsOne(t *testing.T) {
+func TestASmallFileIsAcceptedWhenTheHostSetsNoLimit(t *testing.T) {
 	ctx := context.Background()
 	m := agencyManager(t, sharedDB(t), "agya")
 	branch := reportBranch(t, m)
 	if _, err := m.WriteFile(ctx, WriteFileRequest{BranchID: branch, Path: "big.pdf", Content: pdf(strings.Repeat("x", 4096)), Encoding: "base64"}); err != nil {
-		t.Fatalf("write with no limit set: %v", err)
+		t.Fatalf("write with no limit set by the host: %v", err)
 	}
 }

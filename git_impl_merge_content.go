@@ -66,6 +66,9 @@ func (m *gitManager) resolveOverlaps(ctx context.Context, base, ours, theirs mer
 			conflicts = append(conflicts, path)
 			continue
 		}
+		if int64(len(text)) > m.fileLimit() {
+			return nil, nil, fileTooLargeError(path, m.fileLimit())
+		}
 		resolved[path] = text
 	}
 	sort.Strings(conflicts)

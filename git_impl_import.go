@@ -266,6 +266,10 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 		return
 	}
 	log.Printf("[import] job=%s: bare shallow clone done in %s", jobID, time.Since(t0))
+	if err := m.refuseOversizedDefaultBranch(repo, defaultBranch); err != nil {
+		m.failImportJob(ctx, jobID, err.Error())
+		return
+	}
 	appendImportStep(jobID, "Clone complete. Discovering branches…")
 
 	now := models.NowRFC3339()
