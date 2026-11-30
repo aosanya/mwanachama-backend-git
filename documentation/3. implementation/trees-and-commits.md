@@ -168,7 +168,7 @@ The merge base does not use this order. `ancestorIDsByDepth` gives it the ancest
 
 With a path, the limit is still applied first and the path filter second, so `Log` with both can list fewer commits than `git log -n` on the same path.
 
-`log_order_test.go` pushes a history with uneven merges, equal times, a parent newer than its child, another time zone and a merge of three branches, and compares `Log` with `git log` on a clone, with every limit, on both storage shapes and after rows have moved to a history file.
+`log_order_test.go` pushes a history with uneven merges, equal times, a parent newer than its child, another time zone and a merge of three branches, and compares `Log` with `git log` on a clone, with every limit, on both storage shapes and after rows have moved to a history file. `log_order_postgres_test.go` (the `integration` tag) checks on Postgres that each save of a merged history is listed once.
 
 ## Diff and Log by path compare trees (G143, TD-7006)
 
