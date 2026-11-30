@@ -265,3 +265,30 @@ func TestRepoconvert_ArgumentsThatAreMissingAreRefusedWithUsageAndNothingIsRead(
 	}
 	f.requireUntouched(t, "after refused calls")
 }
+
+func TestRepoconvert_ACopyOfAnAlreadyConvertedOldFileFailsPrintsNoEntryAndMakesNoSecondFolder(t *testing.T) {
+	f := buildOldFile(t)
+	if code, _, stderr := runCommand(t, "-spec", specPath, f.path, f.agency); code != 0 {
+		t.Fatalf("first run: exit = %d, stderr = %q", code, stderr)
+	}
+	folders := f.subfolders(t)
+	copied := filepath.Join(f.agency, "widgets-copy.db")
+	if err := os.WriteFile(copied, f.bytes, 0o644); err != nil {
+		t.Fatalf("write copy: %v", err)
+	}
+
+	code, stdout, stderr := runCommand(t, "-spec", specPath, copied, f.agency)
+
+	if code != 1 {
+		t.Errorf("run on the copy: exit = %d, stdout = %q, want 1", code, stdout)
+	}
+	if !strings.Contains(stderr, git.ErrRepositoryUpToDate.Error()) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, git.ErrRepositoryUpToDate.Error())
+	}
+	if strings.Contains(stdout, "catalog entry to register") {
+		t.Errorf("stdout = %q, want no entry to register", stdout)
+	}
+	if again := f.subfolders(t); !slices.Equal(again, folders) {
+		t.Errorf("folders = %v, want %v", again, folders)
+	}
+}
