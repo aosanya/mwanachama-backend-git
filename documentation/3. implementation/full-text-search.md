@@ -54,10 +54,11 @@ The `BranchName` of a request does not reach a `BlobSearcher`, so, as with Postg
 
 Hub decision D-35: no message a person or an agent sees may name `repo.db`, objects files, a size limit, a segment or a conversion. Every failure inside a search comes back as `ErrFileSearchFailed`, "the file search could not be completed". The cause can still be reached with `errors.Is`, for example `ErrObjectsFileMissing`, but it is not in the text.
 
+The other objects store errors follow the same rule since G148: see [what a caller sees](objects-store.md#what-a-caller-sees).
+
 ## Open points
 
 - **Older sealed files.** A sealed objects file written before G144 has no `object_fts`, and a search that attaches it fails. Phase 6 (G139) converts repositories and rewrites them. Each such repository needs that rewrite, or an index built once into a copy of the file.
-- **Other G135 messages.** `ErrRepoDatabaseMissing`, `ErrObjectsFileMissing` and `ErrObjectTooLarge` in `objectstore.go`, and the path text added to them, still name `repo.db` and objects files. A write that fails (`WriteFile`, a push) can show them. They were left as they are.
 
 ## Tests
 

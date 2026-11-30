@@ -66,6 +66,27 @@ Ten bits an object and seven positions per SHA, taken from the SHA itself by dou
 
 An open handle is not trusted for this: the path is checked with `stat` before each use, because an unlinked file can still be read through a handle opened earlier.
 
+## What a caller sees
+
+Hub decision D-35 (issue G148): no answer to a person or an agent checking in work names `repo.db`, an objects file, a database size limit, a segment, a conversion, `ATTACH` or a path in the repository folder. The 32 MiB single-file limit is about the person's own file and may be shown.
+
+`repository_storage_error.go` holds `repositoryStorageError`, the same shape as `fileSearchError` in search: `Error()` returns a plain sentence and `Unwrap()` returns both that sentence's sentinel and the cause. `hiddenStorageFailure` writes the cause, with its path, to the operator's log (`slog`, "a repository store failed; the caller was told the plain text") and returns the plain error. An error that is already plain is returned as it is, so a wrapper further out cannot add a path back and the log holds one line per failure.
+
+| Failure | The caller reads | Still found with `errors.Is` |
+|---------|------------------|------------------------------|
+| `repo.db` missing (`requireRepoDatabase`, and `requireRepositoryDatabaseFile` when a registered folder is opened) | `ErrRepositoryUnreadable`, "the repository could not be read" | `ErrRepoDatabaseMissing` |
+| an objects file missing, or one that cannot be opened or created | "the repository could not be read" | `ErrObjectsFileMissing` and the SQLite cause |
+| `OpenObjectStore` fails | "the repository could not be read" | the SQLite cause |
+| any `OpenRepoFile` step fails (open, provision, blob bytes, file search, manager) | "the repository could not be read" | the cause of that step |
+| `RepoFileCache` cannot open or close a file | "the repository could not be read" | the opener's cause |
+| an object that does not fit an empty objects file | `ErrFileTooLarge`, "file exceeds the size limit", so a route answers 413 | `ErrObjectTooLarge` |
+
+An object too big for an empty objects file is reachable only when the file limit is raised past what one file holds (`WithMaxFileSize`); with the 32 MiB default the file is refused first.
+
+Callers wrap these as before, so the answers read, for example, "ReadFile: the repository could not be read", a push's "[remote rejected] topic -> topic (the hub could not record this push: store bytes of <sha>: the repository could not be read)", and the smart HTTP handler's 500 "internal error: the repository could not be read". The declared routes and the tools already answered "internal error" for these, because none of them is in the sentinel table; only the too-large case now answers in words.
+
+`ErrRepositoryFull` (G141) and `ErrRepositoryMustBeConverted` (G139) are not changed here.
+
 ## Querying across files
 
 `QueryAll` is the helper the design page calls batching. It lists the segments, checks that every file exists, then for each group of `objectsFileMaxAttached` (10) files:
@@ -82,4 +103,6 @@ The caller merges across batches in Go. `merge` is called once per batch, so a r
 
 `objectstore_rollover_test.go`, `objectstore_missing_test.go`, `objectstore_query_test.go`, `objectstore_full_test.go` and `objectstore_handles_test.go` (two handles on one folder, `Size`), with helpers in `objectstore_helpers_test.go`. They use real SQLite files in `t.TempDir()` and 1 MB objects. Two unexported options exist for them: `withObjectFileLimit` makes a file hold one or two objects, so twelve files need twelve objects; `withObjectFootprint` makes the fit check say yes, so SQLite's own refusal is reached.
 
-Run: `go test -run 'TestObject(Store|Bloom)_' .`
+`repository_split_hidden_test.go` drives each failure from outside: a removed `repo.db` through smart HTTP `info/refs` and `ListBranches`, a removed objects file through `ReadFile` and through a real `git push`, a 41,000,000-byte file through `WriteFile` with the file limit raised to 64 MiB, and an `OpenRepoFile` in a folder that does not exist. Each answer is checked for none of `repo.db`, objects, segment, 40 MB, 40,000,000, convert, attach and the folder path, and the cause for `errors.Is`. They were committed failing by assertion before the change.
+
+Run: `go test -run 'TestObject(Store|Bloom)_|AnswersPlainly' .`
