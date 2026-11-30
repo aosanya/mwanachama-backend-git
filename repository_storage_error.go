@@ -27,7 +27,7 @@ func hiddenStorageFailure(plain, cause error) error {
 	return repositoryStorageError{plain: plain, cause: cause}
 }
 
-var ErrRepositoryBusy = errors.New("the repository is busy, database is locked; try again")
+var ErrRepositoryBusy = errors.New("the repository is busy right now; try again")
 
 var repositoryBusyMarkers = []string{"database is locked", "database table is locked", "SQLITE_BUSY"}
 

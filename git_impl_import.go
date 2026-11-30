@@ -99,7 +99,7 @@ func (m *gitManager) ImportRepo(ctx context.Context, req ImportRepoRequest) (mod
 	var repoCount int64
 	if err := m.db.WithContext(ctx).Table(m.tables.Repositories).
 		Where("NOT deleted").Count(&repoCount).Error; err != nil {
-		return models.ImportJob{}, fmt.Errorf("ImportRepo: check existing repos: %w", err)
+		return models.ImportJob{}, plainStoreError(fmt.Errorf("ImportRepo: check existing repos: %w", err))
 	}
 	if repoCount > 0 {
 		return models.ImportJob{}, ErrRepoAlreadyExists
@@ -109,7 +109,7 @@ func (m *gitManager) ImportRepo(ctx context.Context, req ImportRepoRequest) (mod
 	if err := m.db.WithContext(ctx).Table(m.tables.ImportJobs).
 		Where("status IN ? AND NOT deleted", []string{importStatusPending, importStatusRunning}).
 		Count(&activeCount).Error; err != nil {
-		return models.ImportJob{}, fmt.Errorf("ImportRepo: check active jobs: %w", err)
+		return models.ImportJob{}, plainStoreError(fmt.Errorf("ImportRepo: check active jobs: %w", err))
 	}
 	if activeCount > 0 {
 		return models.ImportJob{}, ErrImportInProgress
@@ -156,7 +156,7 @@ func (m *gitManager) GetImportStatus(ctx context.Context, jobID string) (models.
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return models.ImportJob{}, ErrImportJobNotFound
 		}
-		return models.ImportJob{}, fmt.Errorf("GetImportStatus %s: %w", jobID, err)
+		return models.ImportJob{}, plainStoreError(fmt.Errorf("GetImportStatus %s: %w", jobID, err))
 	}
 	job := row
 	importJobsMu.Lock()

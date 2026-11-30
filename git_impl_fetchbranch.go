@@ -48,7 +48,7 @@ func (m *gitManager) FetchBranch(ctx context.Context, req FetchBranchRequest) (m
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return models.FetchBranchJob{}, ErrBranchNotFound
 		}
-		return models.FetchBranchJob{}, fmt.Errorf("FetchBranch %s: get branch: %w", req.BranchID, err)
+		return models.FetchBranchJob{}, plainStoreError(fmt.Errorf("FetchBranch %s: get branch: %w", req.BranchID, err))
 	}
 	if branchRow.Status == branchStatusFetching || branchRow.Status == branchStatusFetched {
 		return models.FetchBranchJob{}, ErrBranchAlreadyFetched
@@ -106,7 +106,7 @@ func (m *gitManager) GetFetchBranchStatus(ctx context.Context, jobID string) (mo
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return models.FetchBranchJob{}, ErrImportJobNotFound
 		}
-		return models.FetchBranchJob{}, fmt.Errorf("GetFetchBranchStatus %s: %w", jobID, err)
+		return models.FetchBranchJob{}, plainStoreError(fmt.Errorf("GetFetchBranchStatus %s: %w", jobID, err))
 	}
 	return row, nil
 }

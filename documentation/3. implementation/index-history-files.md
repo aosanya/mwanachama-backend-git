@@ -308,8 +308,9 @@ What an import or fetch job answers (job error, branch error, `FetchBranch`, `Im
 | Cause | Text the caller reads | Where |
 |-------|-----------------------|-------|
 | A row refused as full after the move | the `ErrRepositoryFull` text | `plainStoreError` |
-| The database is locked | the `ErrRepositoryBusy` text | `plainStoreError` |
+| The repository is locked by another write | the `ErrRepositoryBusy` text, "the repository is busy right now; try again" | `plainStoreError` |
 | Any other failure to store rows | "the repository could not be read" | `plainStoreError` |
+| A read that fails in `FetchBranch`, `ImportRepo`, `GetImportStatus` or `GetFetchBranchStatus` (decision D-35) | the same two texts, by the same rule; the cause goes to the operator's log only | `plainStoreError` |
 | A clone step that failed on a local file or on a full disk | "the repository could not be read", after the step's name where the job had one | `plainCloneError` |
 | Any other clone failure (the source cannot be reached or refuses), a file over 32 MiB | the cause, as before | `plainCloneError` |
 

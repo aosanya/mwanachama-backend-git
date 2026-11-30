@@ -952,6 +952,7 @@
     "ErrFileNotFound": 404,
     "ErrFileTooLarge": 413,
     "ErrRepositoryFull": 507,
+    "ErrRepositoryBusy": 409,
     "ErrRefNotFound": 404,
     "ErrEdgeNotFound": 404,
     "ErrEntityNotFound": 404,

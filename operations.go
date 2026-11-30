@@ -41,6 +41,7 @@ func Sentinels() map[string]error {
 		"ErrRefNotFound":                  ErrRefNotFound,
 		"ErrFileTooLarge":                 ErrFileTooLarge,
 		"ErrRepositoryFull":               ErrRepositoryFull,
+		"ErrRepositoryBusy":               ErrRepositoryBusy,
 		"ErrEdgeNotFound":                 ErrEdgeNotFound,
 		"ErrEntityNotFound":               ErrEntityNotFound,
 		"ErrWorkflowRunIDRequired":        ErrWorkflowRunIDRequired,
