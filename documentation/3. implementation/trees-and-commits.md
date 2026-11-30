@@ -133,6 +133,70 @@ Trees opened, counted by `merge_trees_compared_test.go` from the start of the ca
 
 The count of a whole merge call is 9 at 16 files and 21 at 256. The trees opened after the merge commit belong to the edge copy that follows a merge (`replicateDocEdges`, TD-7008), not to the merge.
 
+## Listing a folder and the files under it in SQL (G143, TD-7012)
+
+Two queries answer from `repo.db` alone, over the stored shape: a tree row's `entries` JSON list read with `json_each`, a branch's `head_commit_id`, a commit's `tree_id`. They need no objects file and no history file, so the limit of 10 attached files never applies. A tree is found by its SHA, so a head tree that was written once is found whatever commit or branch holds it. Head trees are never moved into history files (G141), so the answer does not change when old rows move.
+
+The text below is written once as constants in `sqlquery_text_test.go`, and `TestSQLQueryPage_` reads this page and wants both texts here verbatim. Three names are filled in per repository, as the code does from its table set: `{branches}`, `{commits}` and `{trees}` stand for the per-repository names of the branch, commit and tree tables. Every name is qualified with `main.`, so a history file is never read by mistake. The first `?` is the branch id and the second is the folder as a JSON list of names (`[]` for the root, `["d1","d2"]` for `d1/d2`).
+
+Folder listing, one level. A folder that does not exist, and a path that names a file, give no row.
+
+```sql
+WITH RECURSIVE
+head(tree) AS (
+  SELECT t.sha FROM main.{commits} c
+  JOIN main.{trees} t ON t.id = c.tree_id
+  WHERE c.id = (SELECT b.head_commit_id FROM main.{branches} b WHERE b.id = ? AND NOT b.deleted)),
+seg(n, name) AS (SELECT j.key + 1, j.value FROM json_each(?) j),
+walk(n, tree) AS (
+  SELECT 0, tree FROM head
+  UNION ALL
+  SELECT walk.n + 1, json_extract(e.value, '$.sha')
+  FROM walk
+  JOIN seg ON seg.n = walk.n + 1
+  JOIN main.{trees} t ON t.sha = walk.tree AND NOT t.deleted
+  JOIN json_each(t.entries) e ON json_extract(e.value, '$.name') = seg.name AND json_extract(e.value, '$.mode') = '040000'),
+folder(tree) AS (SELECT tree FROM walk WHERE n = (SELECT count(*) FROM seg))
+SELECT json_extract(e.value, '$.name') AS name, json_extract(e.value, '$.mode') AS mode, json_extract(e.value, '$.sha') AS sha
+FROM folder
+JOIN main.{trees} t ON t.sha = folder.tree AND NOT t.deleted
+JOIN json_each(t.entries) e
+ORDER BY name;
+```
+
+Every file under a folder, any depth, paths relative to the folder. A file is any entry that is not a folder (mode `040000`).
+
+```sql
+WITH RECURSIVE
+head(tree) AS (
+  SELECT t.sha FROM main.{commits} c
+  JOIN main.{trees} t ON t.id = c.tree_id
+  WHERE c.id = (SELECT b.head_commit_id FROM main.{branches} b WHERE b.id = ? AND NOT b.deleted)),
+seg(n, name) AS (SELECT j.key + 1, j.value FROM json_each(?) j),
+walk(n, tree) AS (
+  SELECT 0, tree FROM head
+  UNION ALL
+  SELECT walk.n + 1, json_extract(e.value, '$.sha')
+  FROM walk
+  JOIN seg ON seg.n = walk.n + 1
+  JOIN main.{trees} t ON t.sha = walk.tree AND NOT t.deleted
+  JOIN json_each(t.entries) e ON json_extract(e.value, '$.name') = seg.name AND json_extract(e.value, '$.mode') = '040000'),
+under(tree, path) AS (
+  SELECT tree, '' FROM walk WHERE n = (SELECT count(*) FROM seg)
+  UNION ALL
+  SELECT json_extract(e.value, '$.sha'), under.path || json_extract(e.value, '$.name') || '/'
+  FROM under
+  JOIN main.{trees} t ON t.sha = under.tree AND NOT t.deleted
+  JOIN json_each(t.entries) e ON json_extract(e.value, '$.mode') = '040000')
+SELECT under.path || json_extract(e.value, '$.name') AS path, json_extract(e.value, '$.mode') AS mode, json_extract(e.value, '$.sha') AS sha
+FROM under
+JOIN main.{trees} t ON t.sha = under.tree AND NOT t.deleted
+JOIN json_each(t.entries) e ON json_extract(e.value, '$.mode') <> '040000'
+ORDER BY path;
+```
+
+`TestSQLQuery_*` runs both on a repository with files 1, 4 and 9 folders deep, written by tool and by push, and compares each answer with `ListDirectory`, walked down folder by folder, and with `git ls-tree` and `git ls-tree -r` in a real clone, name, mode and SHA. A path through a file or a missing folder lists nothing in SQL and is `ErrFileNotFound` in `ListDirectory`. A fill past the move mark is checked in `TestSQLQuery_BothQueriesStillAgreeAfterTheIndexRowsMovePastTheMoveMark`.
+
 ## Rows written by G136, until G139 converts them
 
 A repository folder written before G142 has one tree row per path, holding raw bytes, entries in the old spellings and a path. It also has a `tree_blob` link for every file of every tool-written commit, and a commit row with raw bytes for each commit.
@@ -170,6 +234,7 @@ The 2. design page names the acceptance set as the feature suite plus nested-pat
 | `clone_regenerated_test.go` | Trees and commits without raw bytes clone byte-identical. A commit with no tree is not served. |
 | `trees_compared_test.go` | `Diff` and `Log` by path give the answers they gave, and open only the trees of what changed: no tree of an equal folder, none for a commit against itself, 4 trees for one changed file at 16 and at 256 files, at most one tree per folder of the path per commit |
 | `merge_trees_compared_test.go` | Merge and rebase give the files, conflicts and history they gave (clean line merges in nested folders, deletes on one side, a conflict on a delete, a refused rebase), open no tree of a folder equal in base, ours and theirs, and open the same number of trees at 16 and at 256 files |
+| `sqlquery_*_test.go` | The folder listing and the recursive listing of the section above give the files of `ListDirectory` and of a clone at 1, 4 and 9 folders deep, after a fill past the move mark, and the page holds their text verbatim |
 | `treeentries_test.go`, `commitfields_test.go`, `treerows_test.go`, `treewalk_test.go`, `folderwrites_test.go` | The parts on their own |
 
 The red tests were first shown failing on main by assertion, before the code that makes them pass. The order is in the issue's Log.
