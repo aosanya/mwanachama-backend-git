@@ -14,15 +14,42 @@ import (
 
 const (
 	objectsFileGlob       = "objects-[0-9][0-9][0-9][0-9].db"
+	historyDatabaseGlob   = "history-[0-9][0-9][0-9][0-9].db"
 	journalFileSuffix     = "-journal"
-	sealedSegmentsQuery   = "SELECT number, sealed FROM object_segment"
-	segmentTableCheckSQL  = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'object_segment'"
+	segmentTableCheckSQL  = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?"
 	repositoryFolderLabel = "BackupRepositoryFolder %s"
 )
 
 type backupSegment struct {
 	number int
 	sealed bool
+}
+
+type backupFileKind struct {
+	table        string
+	query        string
+	glob         string
+	pathOfNumber func(dir string, number int) string
+}
+
+var (
+	objectsBackupKind = backupFileKind{
+		table:        "object_segment",
+		query:        "SELECT number, sealed FROM object_segment",
+		glob:         objectsFileGlob,
+		pathOfNumber: ObjectsFilePath,
+	}
+	historyBackupKind = backupFileKind{
+		table:        "history_segment",
+		query:        "SELECT number, sealed = 1 AND pending = 0 FROM history_segment",
+		glob:         historyDatabaseGlob,
+		pathOfNumber: HistoryFilePath,
+	}
+)
+
+func (k backupFileKind) matches(name string) bool {
+	matched, _ := filepath.Match(k.glob, name)
+	return matched
 }
 
 func backupRepositoryDirectory(ctx context.Context, srcRoot, dstRoot, name string, status *BackupStatus) []error {
@@ -44,11 +71,12 @@ func backupRepositoryDirectory(ctx context.Context, srcRoot, dstRoot, name strin
 	if failures := backupOneFile(ctx, srcDir, dstDir, repoDatabaseName, prefix, status); len(failures) > 0 {
 		return failures
 	}
-	return backupObjectsFiles(ctx, srcDir, dstDir, name, status)
+	failures := backupSegmentFiles(ctx, srcDir, dstDir, name, historyBackupKind, status)
+	return append(failures, backupSegmentFiles(ctx, srcDir, dstDir, name, objectsBackupKind, status)...)
 }
 
-func backupObjectsFiles(ctx context.Context, srcDir, dstDir, name string, status *BackupStatus) []error {
-	segments, err := readBackupSegments(filepath.Join(dstDir, repoDatabaseName))
+func backupSegmentFiles(ctx context.Context, srcDir, dstDir, name string, kind backupFileKind, status *BackupStatus) []error {
+	segments, err := readBackupSegments(filepath.Join(dstDir, repoDatabaseName), kind)
 	if err != nil {
 		return []error{fmt.Errorf(repositoryFolderLabel+": %w", name, err)}
 	}
@@ -58,29 +86,29 @@ func backupObjectsFiles(ctx context.Context, srcDir, dstDir, name string, status
 	}
 	sealed := map[string]bool{}
 	for _, segment := range segments {
-		sealed[filepath.Base(ObjectsFilePath(srcDir, segment.number))] = segment.sealed
+		sealed[filepath.Base(kind.pathOfNumber(srcDir, segment.number))] = segment.sealed
 	}
 	var failures []error
 	copied := map[string]bool{}
 	for _, fileName := range names {
-		if fileName == repoDatabaseName {
+		if !kind.matches(fileName) {
 			continue
 		}
-		if err := backupObjectsFile(ctx, srcDir, dstDir, fileName, sealed[fileName], name+"/", status); err != nil {
+		if err := backupSegmentFile(ctx, srcDir, dstDir, fileName, sealed[fileName], name+"/", status); err != nil {
 			failures = append(failures, err...)
 			continue
 		}
 		copied[fileName] = true
 	}
 	for _, segment := range segments {
-		if fileName := filepath.Base(ObjectsFilePath(srcDir, segment.number)); !copied[fileName] {
+		if fileName := filepath.Base(kind.pathOfNumber(srcDir, segment.number)); !copied[fileName] {
 			failures = append(failures, fmt.Errorf(repositoryFolderLabel+": repo.db names %s and the copy does not hold it", name, fileName))
 		}
 	}
 	return failures
 }
 
-func backupObjectsFile(ctx context.Context, srcDir, dstDir, fileName string, sealed bool, statusPrefix string, status *BackupStatus) []error {
+func backupSegmentFile(ctx context.Context, srcDir, dstDir, fileName string, sealed bool, statusPrefix string, status *BackupStatus) []error {
 	srcPath, dstPath := filepath.Join(srcDir, fileName), filepath.Join(dstDir, fileName)
 	if !sealed || fileExists(srcPath+journalFileSuffix) {
 		return backupOneFile(ctx, srcDir, dstDir, fileName, statusPrefix, status)
@@ -115,11 +143,10 @@ func isRepositoryDatabaseName(name string) bool {
 	if name == repoDatabaseName {
 		return true
 	}
-	matched, _ := filepath.Match(objectsFileGlob, name)
-	return matched
+	return objectsBackupKind.matches(name) || historyBackupKind.matches(name)
 }
 
-func readBackupSegments(repoDatabasePath string) (segments []backupSegment, err error) {
+func readBackupSegments(repoDatabasePath string, kind backupFileKind) (segments []backupSegment, err error) {
 	db, err := sql.Open("sqlite", "file:"+repoDatabasePath+"?mode=ro")
 	if err != nil {
 		return nil, err
@@ -130,10 +157,10 @@ func readBackupSegments(repoDatabasePath string) (segments []backupSegment, err 
 		}
 	}()
 	var tables int
-	if err := db.QueryRow(segmentTableCheckSQL).Scan(&tables); err != nil || tables == 0 {
+	if err := db.QueryRow(segmentTableCheckSQL, kind.table).Scan(&tables); err != nil || tables == 0 {
 		return nil, err
 	}
-	rows, err := db.Query(sealedSegmentsQuery)
+	rows, err := db.Query(kind.query)
 	if err != nil {
 		return nil, err
 	}
