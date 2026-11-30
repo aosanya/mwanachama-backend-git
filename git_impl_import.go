@@ -163,6 +163,7 @@ func (m *gitManager) GetImportStatus(ctx context.Context, jobID string) (models.
 		return models.ImportJob{}, plainStoreError(fmt.Errorf("GetImportStatus %s: %w", jobID, err))
 	}
 	job := row
+	applyUnrecordedClosure(jobID, &job.Status, &job.ErrorMessage)
 	importJobsMu.Lock()
 	entry, ok := importJobs[jobID]
 	importJobsMu.Unlock()
@@ -391,6 +392,7 @@ func (m *gitManager) saveImportJobStatus(ctx context.Context, jobID, status, err
 func (m *gitManager) closeImportJob(jobID, status, errMsg string) {
 	if err := m.saveImportJobStatus(context.Background(), jobID, status, errMsg); err != nil {
 		log.Printf("[import] job=%s: WARNING failed to mark import %s: %v", jobID, status, err)
+		rememberUnrecordedClosure(jobID, status, errMsg)
 	}
 }
 

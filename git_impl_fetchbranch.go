@@ -112,6 +112,7 @@ func (m *gitManager) GetFetchBranchStatus(ctx context.Context, jobID string) (mo
 		}
 		return models.FetchBranchJob{}, plainStoreError(fmt.Errorf("GetFetchBranchStatus %s: %w", jobID, err))
 	}
+	applyUnrecordedClosure(jobID, &row.Status, &row.ErrorMessage)
 	return row, nil
 }
 
@@ -291,6 +292,7 @@ func (m *gitManager) recordFetchFailure(ctx context.Context, jobID, branchID, ms
 	})
 	if err != nil {
 		log.Printf("[fetchbranch] job=%s: WARNING failed to record the failure: %v", jobID, err)
+		rememberUnrecordedClosure(jobID, fetchJobStatusFailed, msg)
 	}
 }
 
