@@ -56,7 +56,7 @@ Five tables can move. They are the only ones that grow with commits.
 
 A move takes stage 1 rows until `repo.db` would be under the lower mark, and goes on to stage 2 and 3 only if stage 1 is not enough. Inside a stage, rows go oldest first by `created_at`, then by `id`.
 
-Only complete rows move. A commit moves only when its `tree_id` and `repository_id` are set and its bytes are recorded (`commitObjectRecorded`). A tree moves only when it has entries or raw bytes (`treeRowIsStored`), and its links move only then. The writes that update a row in place (`storeTree` filling an unstored tree, the push and fetch setting a commit's `tree_id`, `storePushedObjects` filling a commit) touch only incomplete rows. So a row in a history file is never written again.
+Only complete rows move, with one exception for commits. A commit moves whether or not its `tree_id`, `repository_id` and bytes are recorded: a commit that came by fetch has none of them (hub issue ISS-292, owner answer Q-75, option A), and no write has the commit to fill after the fact, because a push or fetch writes its rows in one transaction and a move runs only before or after one. A tree moves only when it has entries or raw bytes (`treeRowIsStored`), and its links move only then. The writes that update a row in place (`storeTree` filling an unstored tree, the push and fetch setting a commit's `tree_id`, `storePushedObjects` filling a commit) touch only incomplete rows. So a row in a history file is never written again, except that `storePushedObjects` can no longer fill a commit that has moved (see the cost under section 5).
 
 Never moves:
 
@@ -150,7 +150,9 @@ An import looks every branch up by repository and name, never by name alone: the
 
 The repository's database has one connection, so every other read and write on that repository, a job status poll included, waits while the fetch transaction runs. No move runs in the middle of it for the same reason.
 
-A commit that came by fetch has no repository id and no recorded bytes, so it is not complete (section 2) and never moves. A fetch whose commits do not fit in the room a move can free is refused.
+A commit that came by fetch has no repository id, no recorded bytes and, but for the tip, no tree. Its row moves like any other commit row once no live ref reaches it within the protected depth (section 2), so the commit rows of earlier fetches free room for the next fetch. A fetch whose own commit rows do not fit in the room a move can free is still refused: the rows of one fetch are written in one transaction.
+
+The accepted cost (owner answer Q-75, option A): the update of `storePushedObjects` finds no row in `repo.db` for a commit that has moved. A later push on top of fetched history therefore does not fill the trees and bytes of those old commits, and walks that history again on every push. Files at an old fetched commit that a push has not filled stay unreadable, as they were before the push. Commits still in `repo.db` are filled by a push as before. `TestHistoryFetch_FetchesOneAfterTheOtherAreEachTakenWhenTheirCommitRowsPassTheRoomTheMoveFrees` holds the rule.
 
 New table in `repo.db`, created like `object_segment`:
 

@@ -330,7 +330,7 @@ func (mv *historyMover) chooseTrees(ctx context.Context, need int64) ([]string, 
 }
 
 func (mv *historyMover) chooseCommits(ctx context.Context, need int64) ([]string, error) {
-	query := fmt.Sprintf(`SELECT id FROM %s WHERE id NOT IN (SELECT id FROM temp.%s) AND tree_id <> '' AND repository_id <> '' AND (data <> '' OR size > 0) ORDER BY created_at, id`,
+	query := fmt.Sprintf(`SELECT id FROM %s WHERE id NOT IN (SELECT id FROM temp.%s) ORDER BY created_at, id`,
 		mv.m.tables.Commits, historyProtectedTable)
 	return mv.idsUntil(ctx, query, historyCommitRowBytes, need, false)
 }
@@ -576,7 +576,7 @@ func (mv *historyMover) dropHeadFileLists(ctx context.Context) error {
 	if mv.m.headIndex == nil {
 		return nil
 	}
-	for _, statement := range []string{"DELETE FROM head_file_fold", "DELETE FROM head_file", "UPDATE head_file_branch SET no_room = 1"} {
+	for _, statement := range []string{"DELETE FROM head_file", "UPDATE head_file_branch SET no_room = 1"} {
 		if _, err := mv.exec(ctx, statement); err != nil {
 			return err
 		}
