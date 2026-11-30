@@ -44,8 +44,16 @@ func headFileRowTotal(t *testing.T, m *gitManager, when string) int {
 
 func requireNoBranchKeepsRows(t *testing.T, rf *RepoFile, when string) {
 	t.Helper()
-	if rows := headFileRowTotal(t, transportManager(t, rf), when); rows != 0 {
+	m := transportManager(t, rf)
+	if rows := headFileRowTotal(t, m, when); rows != 0 {
 		t.Fatalf("%s: head_file holds %d rows, want none for every branch", when, rows)
+	}
+	var folded int
+	if err := m.db.Raw("SELECT count(*) FROM head_file_fold").Scan(&folded).Error; err != nil {
+		t.Fatalf("%s: count head_file_fold rows: %v", when, err)
+	}
+	if folded != 0 {
+		t.Fatalf("%s: head_file_fold holds %d folded paths, want none once the lists are dropped", when, folded)
 	}
 }
 
