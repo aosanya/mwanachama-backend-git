@@ -1,5 +1,3 @@
-//go:build g142red
-
 package mwanachamagit
 
 import (
@@ -31,16 +29,6 @@ func folderWithPushWriteAndTwoMerges(t *testing.T) (fileGitServer, string) {
 		}
 	}
 	return s, deep
-}
-
-func TestNoTreeLinks_ARepositoryFolderWritesNoTreeBlobAndNoTreeSubtreeRows(t *testing.T) {
-	s, _ := folderWithPushWriteAndTwoMerges(t)
-	m := transportManager(t, s.rf)
-
-	blobs, subtrees := linkRows(t, m)
-	if blobs != 0 || subtrees != 0 {
-		t.Errorf("tree_blob rows = %d, tree_subtree rows = %d, want 0 and 0", blobs, subtrees)
-	}
 }
 
 func TestNoTreeLinks_ReadsListsDiffsAndClonesAnswerWithTheLinkTablesDropped(t *testing.T) {

@@ -226,7 +226,12 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 		}
 	}
 
-	commitRow, err := m.commitLinkedChange(ctx, change)
+	var commitRow models.Commit
+	if m.treesAsEntries() {
+		commitRow, err = m.commitFolderChange(ctx, change)
+	} else {
+		commitRow, err = m.commitLinkedChange(ctx, change)
+	}
 	if err != nil {
 		return models.Commit{}, err
 	}
@@ -445,7 +450,7 @@ func (m *gitManager) ListDirectory(ctx context.Context, branchID, path string) (
 		return []FileEntry{}, nil
 	}
 
-	if m.treesAsEntries() {
+	if m.readsByWalking() {
 		listed, err := m.walkedDirectory(ctx, branch.HeadCommitID, path)
 		if !errors.Is(err, errTreeNotStored) {
 			if err != nil {
@@ -590,7 +595,7 @@ func (m *gitManager) Diff(ctx context.Context, fromRef, toRef string) ([]FileDif
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 func (m *gitManager) findBlobAtCommit(ctx context.Context, commitID, path string) (models.Blob, error) {
-	if m.treesAsEntries() {
+	if m.readsByWalking() {
 		blob, err := m.walkedBlobAt(ctx, commitID, path)
 		if !errors.Is(err, errTreeNotStored) {
 			return blob, err

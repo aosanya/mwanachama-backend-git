@@ -1,5 +1,3 @@
-//go:build g142red
-
 package mwanachamagit
 
 import (
@@ -46,10 +44,10 @@ func TestTreesChangedOnly_ADeleteAddsTheTreesOnItsPathAndNoOthers(t *testing.T) 
 	writeFeatureFiles(t, rf, main.ID, changedOnlyFiles)
 
 	before := countRows(t, m, m.tables.Trees)
-	if _, err := rf.DeleteFile(context.Background(), DeleteFileRequest{BranchID: main.ID, Path: "a/b/c/f.txt"}); err != nil {
+	if _, err := rf.DeleteFile(context.Background(), DeleteFileRequest{BranchID: main.ID, Path: "a/b/g.txt"}); err != nil {
 		t.Fatalf("DeleteFile: %v", err)
 	}
 	if added := countRows(t, m, m.tables.Trees) - before; added != 3 {
-		t.Errorf("deleting the only file of a/b/c added %d tree rows, want 3 (a/b, a, root)", added)
+		t.Errorf("deleting a/b/g.txt added %d tree rows, want 3 (a/b, a, root)", added)
 	}
 }

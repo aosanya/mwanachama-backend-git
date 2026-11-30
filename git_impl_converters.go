@@ -9,7 +9,7 @@ import (
 )
 
 func (m *gitManager) allBlobsAtCommit(ctx context.Context, commitID string) ([]models.Blob, error) {
-	if m.treesAsEntries() {
+	if m.readsByWalking() {
 		blobs, err := m.walkedBlobsAtCommit(ctx, commitID)
 		if !errors.Is(err, errTreeNotStored) {
 			if err != nil {
