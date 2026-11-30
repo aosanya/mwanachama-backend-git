@@ -568,7 +568,7 @@ func (m *gitManager) Log(ctx context.Context, branchID string, filter LogFilter)
 		return nil, nil
 	}
 
-	commits, err := m.walkCommitChain(ctx, branch.HeadCommitID, filter.Limit)
+	commits, err := m.logCommits(ctx, branch.HeadCommitID, filter)
 	if err != nil {
 		return nil, fmt.Errorf("Log: %w", err)
 	}
@@ -578,13 +578,7 @@ func (m *gitManager) Log(ctx context.Context, branchID string, filter LogFilter)
 		return nil, fmt.Errorf("Log: %w", err)
 	}
 	out := make([]CommitEntry, 0, len(commits))
-	reader := m.newTreeReader(ctx)
 	for _, c := range commits {
-		if filter.Path != "" {
-			if !m.commitTouchesPathByTrees(ctx, reader, c.ID, filter.Path) {
-				continue
-			}
-		}
 		if err := verifyCommitObject(c); err != nil {
 			return nil, fmt.Errorf("Log: %w", err)
 		}
@@ -634,13 +628,43 @@ func (m *gitManager) findBlobAtCommit(ctx context.Context, commitID, path string
 	return models.Blob{}, ErrFileNotFound
 }
 
-// walkCommitChain returns startCommitID and its ancestors (newest-first),
-// via [CommitChainIDs], up to limit commits (0 = no limit).
+func (m *gitManager) logCommits(ctx context.Context, headCommitID string, filter LogFilter) ([]models.Commit, error) {
+	if filter.Path == "" {
+		return m.walkCommitChain(ctx, headCommitID, filter.Limit)
+	}
+	ids, err := m.commitChainIDs(ctx, headCommitID, 0)
+	if err != nil {
+		return nil, err
+	}
+	reader := m.newTreeReader(ctx)
+	var touching []models.Commit
+	for _, chunk := range chunked(ids) {
+		rows, err := m.commitRowsInOrder(ctx, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if !m.commitTouchesPathByTrees(ctx, reader, row.ID, filter.Path) {
+				continue
+			}
+			touching = append(touching, row)
+			if filter.Limit > 0 && len(touching) == filter.Limit {
+				return touching, nil
+			}
+		}
+	}
+	return touching, nil
+}
+
 func (m *gitManager) walkCommitChain(ctx context.Context, startCommitID string, limit int) ([]models.Commit, error) {
 	ids, err := m.commitChainIDs(ctx, startCommitID, limit)
 	if err != nil {
 		return nil, err
 	}
+	return m.commitRowsInOrder(ctx, ids)
+}
+
+func (m *gitManager) commitRowsInOrder(ctx context.Context, ids []string) ([]models.Commit, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
