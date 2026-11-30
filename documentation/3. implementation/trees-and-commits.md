@@ -86,7 +86,7 @@ Decided by the owner on 2026-11-27: two files with identical content share their
 - A read takes every row that names any blob row of the SHA, whatever the path, and gives the tag or reference to each head file with that SHA.
 - `CreateEdge` writes one row for the id it is given. `DeleteEdge` removes the rows of every blob row with the SHA of the `from` (and of the `to`, for a reference).
 - Writing an old content back gives its tags back. Writing new content gives none.
-- `DeleteFile` removes the tag and reference rows of the content only when no other head file has it.
+- `DeleteFile` removes the tag and reference rows of the content only after the branch head has moved to the delete, and only when no file of that new head has the content. A delete that is refused, or beaten on every attempt, leaves the file with its tags and references. The content is the one the delete removed: the file at the head the delete was finally built on, which after a retry may differ from the one first read.
 - The merge copies the rows of every blob row of every SHA at the source head, so a file with the same content on the default branch gets the tags at once.
 - No column was added. The blueprint is unchanged, so the converter and existing repository files need no change. A row keys the SHA through its blob row, and the shared-database manager keeps keying by row id, since its blob rows are shared across repositories.
 

@@ -87,13 +87,10 @@ func (m *gitManager) deleteDocEdgesForBranch(ctx context.Context, branchID, head
 	m.deleteBranchDocEdges(ctx, branchID, blobIDs)
 }
 
-func (m *gitManager) deleteDocEdgesForBlob(ctx context.Context, blobID, branchID string) {
-	if !m.branchHasDocEdges(ctx, branchID) {
-		return
-	}
-	blobIDs := []string{blobID}
+func (m *gitManager) deleteDocEdgesForBlob(ctx context.Context, removed models.Blob, branchID string) {
+	blobIDs := []string{removed.ID}
 	if m.readsByWalking() {
-		held, err := m.contentHeldByAnotherFile(ctx, blobID, branchID)
+		held, err := m.contentHeldByAnotherFile(ctx, removed.SHA, branchID)
 		if err != nil || held {
 			return
 		}
@@ -115,7 +112,7 @@ func (m *gitManager) deleteBranchDocEdges(ctx context.Context, branchID string, 
 	}
 }
 
-func (m *gitManager) contentHeldByAnotherFile(ctx context.Context, blobID, branchID string) (bool, error) {
+func (m *gitManager) contentHeldByAnotherFile(ctx context.Context, sha, branchID string) (bool, error) {
 	branch, err := m.GetBranch(ctx, branchID)
 	if err != nil {
 		return false, err
@@ -124,7 +121,7 @@ func (m *gitManager) contentHeldByAnotherFile(ctx context.Context, blobID, branc
 	if err != nil {
 		return false, err
 	}
-	return len(head.idsBySHA[head.shaByID[blobID]]) > 1, nil
+	return len(head.idsBySHA[sha]) > 0, nil
 }
 
 func strMapProp(m map[string]any, key string) string {

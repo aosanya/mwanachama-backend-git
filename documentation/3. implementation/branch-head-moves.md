@@ -18,7 +18,7 @@ A caller that read a head uses `moveBranchHeadFrom`, because the head it read ma
 
 The merge lock (`RefLocker`) lines up writes made through one handle. It does not stop a push into a repository folder, which records without it, a second handle on the same repository, which has a lock of its own, or a branch fetch.
 
-`writeOntoLatestHead` (`git_impl_fileops.go`) therefore runs `writeFileLocked` again when the move reports a conflict. Each attempt reads the branch again and builds its trees and commit on the new head, so both commits stay on the branch. A path changed by both writers holds the content of the later write, and the earlier content stays in the history. A delete whose file the other writer removed answers "file not found".
+`writeOntoLatestHead` (`git_impl_fileops.go`) therefore runs `writeFileLocked` again when the move reports a conflict. Each attempt reads the branch again and builds its trees and commit on the new head, so both commits stay on the branch. A path changed by both writers holds the content of the later write, and the earlier content stays in the history. A delete whose file the other writer removed answers "file not found". `DeleteFile` removes the tags and references of the file only after its head move has succeeded (`deleteDocEdgesOfRemovedFile`), from the file at the head the delete was built on, so a refused delete leaves them.
 
 There are at most `writeAttemptsMax` (10) attempts. When all of them are beaten, nothing of this write is on the branch and the caller reads "this branch changed while your change was being saved; try again". `errors.Is` finds `ErrMergeConcurrencyConflict`, so the routes answer 409 and the tools answer in the same words. The sentence names nothing of how the repository is stored (hub decision D-35, [What a caller sees](objects-store.md#what-a-caller-sees)).
 
@@ -48,6 +48,6 @@ The other order is covered: a fetch that lands while a write is being built is a
 
 ## Tests
 
-`repofile_head_race_test.go` holds a head move back, with a GORM callback, while another writer finishes: a real `git push` against a write, a delete and the first write of a branch; a second handle against a write, a delete and a merge into a default branch with no head; every attempt beaten, with the answer of the write route; and a branch fetch against a write. `git_smarthttp_head_race_test.go` does the push case on the shared database manager.
+`repofile_head_race_test.go` holds a head move back, with a GORM callback, while another writer finishes: a real `git push` against a write, a delete and the first write of a branch; a second handle against a write, a delete and a merge into a default branch with no head; every attempt beaten, with the answer of the write route; and a branch fetch against a write. `git_impl_delete_edges_test.go` refuses every head move and asserts a refused delete keeps the tags and references of the file, on the shared database manager and on a repository folder. `git_smarthttp_head_race_test.go` does the push case on the shared database manager.
 
 Run: `go test -run 'HeadRace|AToolWriteThatMeetsAPush' .`

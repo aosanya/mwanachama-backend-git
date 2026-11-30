@@ -427,24 +427,37 @@ func (m *gitManager) DeleteFile(ctx context.Context, req DeleteFileRequest) (mod
 		return models.Commit{}, ErrFileNotFound
 	}
 	path := strings.TrimLeft(req.Path, "/")
-	existingBlob, err := m.findBlobAtCommit(ctx, branch.HeadCommitID, path)
-	if err != nil {
+	if _, err := m.findBlobAtCommit(ctx, branch.HeadCommitID, path); err != nil {
 		return models.Commit{}, fmt.Errorf("DeleteFile: %w", err)
 	}
-
-	m.deleteDocEdgesForBlob(ctx, existingBlob.ID, req.BranchID)
 
 	message := req.Message
 	if message == "" {
 		message = "Delete " + path
 	}
-	return m.commitPathChange(ctx, WriteFileRequest{
+	commit, err := m.commitPathChange(ctx, WriteFileRequest{
 		BranchID:    req.BranchID,
 		Path:        path,
 		AuthorName:  req.AuthorName,
 		AuthorEmail: req.AuthorEmail,
 		Message:     message,
 	}, true)
+	if err != nil {
+		return models.Commit{}, err
+	}
+	m.deleteDocEdgesOfRemovedFile(ctx, commit, path, req.BranchID)
+	return commit, nil
+}
+
+func (m *gitManager) deleteDocEdgesOfRemovedFile(ctx context.Context, deletion models.Commit, path, branchID string) {
+	if len(deletion.ParentIDs) == 0 || !m.branchHasDocEdges(ctx, branchID) {
+		return
+	}
+	removed, err := m.findBlobAtCommit(ctx, deletion.ParentIDs[0], path)
+	if err != nil {
+		return
+	}
+	m.deleteDocEdgesForBlob(ctx, removed, branchID)
 }
 
 // ListDirectory returns the immediate children (files and sub-directories)
