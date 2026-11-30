@@ -142,6 +142,8 @@ A fetch writes all its rows in one transaction (`storeFetchedBranch`, `writeFetc
 
 `retryAfterMove` also carries the other writes of a job: the fetch job row with the branch status, the job status changes, the failure record, the import job row, the repository row and each stub branch. They take the merge lock only when one of them is refused as full.
 
+An import looks every branch up by repository and name, never by name alone: the stub branch of each ref (`upsertStubBranchNamed`) and the default branch it then fetches. On a shared database two repositories can hold a branch of the same name, and a lookup by name alone would rewrite the other repository's branch (its sha, status and source) and leave the imported repository without one. `TestImport_SharedDatabase_BranchOfAnotherRepositoryStaysUntouched` holds this.
+
 The repository's database has one connection, so every other read and write on that repository, a job status poll included, waits while the fetch transaction runs. No move runs in the middle of it for the same reason.
 
 A commit that came by fetch has no repository id and no recorded bytes, so it is not complete (section 2) and never moves. A fetch whose commits do not fit in the room a move can free is refused.

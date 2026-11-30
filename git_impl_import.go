@@ -316,7 +316,7 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 	appendImportStep(jobID, fmt.Sprintf("Auto-fetching default branch %q…", defaultBranch))
 	var defaultBranchRow models.Branch
 	err = m.db.WithContext(ctx).Table(m.tables.Branches).
-		Where("name = ? AND NOT deleted", defaultBranch).First(&defaultBranchRow).Error
+		Where("repository_id = ? AND name = ? AND NOT deleted", repoID, defaultBranch).First(&defaultBranchRow).Error
 	if err == nil {
 		_, fetchErr := m.FetchBranch(ctx, FetchBranchRequest{RepoID: repoID, BranchID: defaultBranchRow.ID})
 		if fetchErr != nil {
@@ -333,12 +333,10 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 	log.Printf("[import] job=%s: import phase done (stub+auto-fetch triggered) — total elapsed %s", jobID, time.Since(runStart))
 }
 
-// upsertStubBranchNamed creates (or updates) a Branch row with status="stub"
-// for the given branch name and tip SHA.
 func (m *gitManager) upsertStubBranchNamed(ctx context.Context, branchName, tipSHA, repoID, sourceURL, now string) error {
 	var existing models.Branch
 	err := m.db.WithContext(ctx).Table(m.tables.Branches).
-		Where("name = ? AND NOT deleted", branchName).First(&existing).Error
+		Where("repository_id = ? AND name = ? AND NOT deleted", repoID, branchName).First(&existing).Error
 	switch {
 	case err == nil:
 		updates := map[string]any{
