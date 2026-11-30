@@ -114,7 +114,30 @@ func requireIndexed(t *testing.T, rf *RepoFile, branchID, when string) []indexed
 	if !reflect.DeepEqual(states, wantState) {
 		t.Fatalf("%s: head_file_branch of %s = %+v, want %+v", when, branch.Name, states, wantState)
 	}
+	requireFoldRows(t, m, branchID, got, when)
 	return got
+}
+
+func requireFoldRows(t *testing.T, m *gitManager, branchID string, files []indexedFile, when string) {
+	t.Helper()
+	var rows []struct{ Folded, Path string }
+	query := "SELECT folded, path FROM head_file_fold WHERE branch_key = (SELECT branch_key FROM head_file_branch WHERE branch_id = ?) ORDER BY path"
+	if err := m.db.Raw(query, branchID).Scan(&rows).Error; err != nil {
+		t.Fatalf("%s: head_file_fold: %v", when, err)
+	}
+	got := []string{}
+	for _, r := range rows {
+		got = append(got, r.Path+" -> "+r.Folded)
+	}
+	want := []string{}
+	for _, f := range files {
+		if foldPath(f.Path) != f.Path {
+			want = append(want, f.Path+" -> "+foldPath(f.Path))
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s: head_file_fold = %v, want a folded copy of every file the folding changes %v", when, got, want)
+	}
 }
 
 func requireNoHeadFileOrphans(t *testing.T, m *gitManager, when string) {
@@ -130,6 +153,11 @@ func requireNoHeadFileOrphans(t *testing.T, m *gitManager, when string) {
 	}
 	if orphans != 0 {
 		t.Fatalf("%s: head_file holds %d rows of no branch, want 0", when, orphans)
+	}
+	var foldOrphans int
+	query = "SELECT count(*) FROM head_file_fold WHERE branch_key NOT IN (SELECT branch_key FROM head_file_branch)"
+	if err := m.db.Raw(query).Scan(&foldOrphans).Error; err != nil || foldOrphans != 0 {
+		t.Fatalf("%s: head_file_fold holds %d rows of no branch (%v), want 0", when, foldOrphans, err)
 	}
 }
 

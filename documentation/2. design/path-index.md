@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS head_file_branch (
   tree_sha       TEXT NOT NULL,
   row_count      INTEGER NOT NULL,
   bytes          INTEGER NOT NULL,
-  no_room        INTEGER NOT NULL);
+  no_room        INTEGER NOT NULL,
+  fold_ready     INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS head_file (
   branch_key INTEGER NOT NULL,
@@ -22,7 +23,11 @@ CREATE TABLE IF NOT EXISTS head_file (
   blob_sha   BLOB NOT NULL,
   PRIMARY KEY (branch_key, path)) WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS head_file_folded ON head_file (branch_key, lower(path));
+CREATE TABLE IF NOT EXISTS head_file_fold (
+  branch_key INTEGER NOT NULL,
+  folded     TEXT NOT NULL,
+  path       TEXT NOT NULL,
+  PRIMARY KEY (branch_key, folded, path)) WITHOUT ROWID;
 ```
 
 | Column | Meaning |
@@ -31,14 +36,48 @@ CREATE INDEX IF NOT EXISTS head_file_folded ON head_file (branch_key, lower(path
 | `path` | The full path from the root, `/` between names, bytes as git has them. Default `BINARY` order. This is the exact key, so two files whose names differ only in capitals are two rows. |
 | `blob_sha` | 20 bytes. Blob rows hold hex text, so a join uses `lower(hex(blob_sha))`. |
 | `head_commit_id`, `tree_sha` | The head and root tree that the rows describe |
-| `bytes` | Estimate: 110 plus twice the path length for each row. The second index holds the path again. |
+| `bytes` | Estimate: 110 plus twice the path length for each row. The folded rows hold the path again. |
+| `fold_ready` | 1 when the branch's rows were written with the folded copy of section 2. A list written by an older release has 0 and is not fresh. |
 | `no_room` | 1 when the branch has no rows because the file is nearly full. `row_count` and `bytes` then keep the estimate the branch had. |
 
-The second index, `head_file_folded`, answers a folder search without regard to capitals (Q-65). `lower()` of SQLite changes the letters A to Z only, as `LIKE` did, so an accented capital still has to match in case. The index adds about as much as the key does to each row.
+The folded copy, `head_file_fold`, answers a folder search without regard to capitals in every language (Q-65, Q-73). It is a second table, not an index, because SQLite `lower()` and `LIKE` change the letters A to Z only, so an accented, Greek or Cyrillic capital would still have to match in case. The folded text is made in Go and stored.
+
+### The folding rule
+
+`foldPath` (`head_file_fold.go`) applies full Unicode case folding, `cases.Fold()` of `golang.org/x/text` (already in the module graph, now a direct requirement). A path made only of ASCII bytes takes the fast path, `strings.ToLower`, which gives the same answer. The rule is per character, so a folded prefix is a prefix of every folded path that starts with the folded text.
+
+| Search | Finds |
+|--------|-------|
+| `été/` | `Été/`, `ÉTÉ/`, `été/` |
+| `ΟΔΌΣ/` or `οδός/` | every spelling of the Greek word, final sigma included (`ς` folds to `σ`) |
+| `МОСКВА/` | `Москва/`, `москва/` |
+| `STRASSE/` or `straße/` | `Straße/`, `strasse/`, `STRASSE/` (`ß` folds to `ss`) |
+
+Folding does not normalise: `é` written as one character and as `e` plus a combining accent are two different texts. A prefix may end in the middle of an expansion (`stras` finds `Straße/`).
+
+### Which paths get a folded row
+
+A path that folding does not change (`docs/guide.md`) is its own folded text, so the exact key already answers a search for it. Only a path that folding changes (`Docs/Guide.md`, `Été/a.md`) gets a row in `head_file_fold`. A search takes the union of two ranges: the folded prefix on `head_file.path`, and the folded prefix on `head_file_fold.folded`. A path that starts with a folded prefix as written also starts with it once folded, so the first range never returns a wrong file. The exact key stays unchanged: two files that differ only in capitals are two rows of `head_file`, and both are listed.
+
+### Space
+
+Measured with the committed code on 18,388 paths of the local mwanachama folders (average length 79.7 bytes, 6,636 of them changed by folding), one branch, used bytes as in section 5:
+
+| Rows | Bytes | A row |
+|------|-------|-------|
+| `head_file` alone | 2,506,752 | 136 |
+| with the earlier index on `lower(path)`, every path | 6,393,856 | 347 |
+| with `head_file_fold`, only the changed paths | 4,009,984 | 218 |
+
+The folded rows add 1,503,232 bytes, 81 a row, a little over half of the list, when about a third of the paths hold a capital. Every path with a capital is a folded row, so a repository in which every path has one pays what the earlier index paid, 211 a row. The estimate in `bytes` is not changed: it stays below that worst case, as it did for the earlier index. The drop point of section 5 counts it as before.
+
+### Lists written before this change
+
+A `head_file_branch` row that has `fold_ready = 0` is not fresh, so a query answers from the trees (the files are filtered in Go by the same folding) and asks for a rebuild of the default branch. A head move on such a branch walks the new tree and writes the list again with the folded rows, as it does after a tree problem. Opening a repository adds the column when it is missing, creates `head_file_fold` and drops the earlier `head_file_folded` index; no tree is walked then.
 
 A file is every entry that `isWalkedFile` accepts: not a folder and not a submodule. Mode is not stored.
 
-A branch is **fresh** when its `head_file_branch` row has `no_room = 0` and the same `head_commit_id` as the branch row. Any other state means "do not use the rows". This also catches a head moved by an older release that does not know the table.
+A branch is **fresh** when its `head_file_branch` row has `no_room = 0` and `fold_ready = 1` and the same `head_commit_id` as the branch row. Any other state means "do not use the rows". This also catches a head moved by an older release that does not know the table.
 
 ### Where the tables are declared
 
@@ -60,18 +99,18 @@ The history move copies only commits, commit parents, trees and the two link tab
 | Prefix | Condition |
 |--------|-----------|
 | Empty (the root) | No path condition |
-| Any other `p`, with its letters A to Z made small | `lower(path) >= p AND lower(path) < upper(p)` |
-| `p` made only of `0xFF` bytes | `lower(path) >= p` |
+| Any other `p`, folded by the rule above | `path >= p AND path < upper(p)` on `head_file`, together with `folded >= p AND folded < upper(p)` on `head_file_fold` |
+| `p` made only of `0xFF` bytes | `path >= p` and `folded >= p` |
 
 `upper(p)`: remove trailing `0xFF` bytes, then add 1 to the last byte. SQLite compares these values byte by byte, so the result need not be valid UTF-8. Valid UTF-8 never holds `0xFF`, so for such a prefix it is one added to the last byte. `docs/design/` gives `docs/design0`.
 
 Checked in a scratch SQLite test (not committed): 8,924 random paths and 3,009 prefixes, with accented letters, an emoji, `U+10FFFF`, bytes `0xFE` and `0xFF`, `%`, `_` and the empty prefix. No difference from `strings.HasPrefix`.
 
-The query plan for the range is a `SEARCH` on `head_file_folded`. For `LIKE` it is the branch only. An exact path is a `SEARCH` on the primary key.
+The query plan for each range is a `SEARCH` on the primary key of its table. For `LIKE` it was the branch only. An exact path is a `SEARCH` on the primary key of `head_file`.
 
-`LIKE` ignores the case of ASCII letters, and so does `lower()`, so the answer does not change in a repository folder. It did not match `ÉTE/a` for `éte/%`, and the range does not either.
+`LIKE` ignores the case of ASCII letters only. It did not match `Été/a` for `été/%`; the folded ranges do (Q-73).
 
-Several folders: make every prefix small, drop a prefix that starts with another prefix in the list, then take one `SELECT` per prefix joined by `UNION ALL`. No file comes twice and each part uses the key.
+Several folders: fold every prefix, drop a prefix that starts with another prefix in the list, then take one `SELECT` per prefix joined by `UNION ALL`. No file comes twice and each part uses the key.
 
 ### Suffix and file_types
 
@@ -265,7 +304,7 @@ Acceptance (TD-7088): in a repository of 20,000 files, a folder filter on a fres
 
 `QueryGraph` (`git_impl_graph.go`) runs `queryGraphFromHeadFiles` first on a repository folder. The blob rows of the files come from a subquery on `head_file` joined to the blob rows on content and path, grouped by path, taking the highest row number (the newest row, as `blobsForFiles` does). The subquery also names the freshness test, so a branch that is not fresh matches no row. An empty answer is then checked once with `freshHeadFilesOf`; if the branch is not fresh, the query goes on to today's path, which reads the head files and filters their blob rows. A query on the default branch that took today's path asks for a rebuild of the default branch afterwards.
 
-Both paths build their folder and suffix conditions with `graphPathCondition`. A folder is the range of section 2 on `lower(path)`, and prefixes that start with another prefix are dropped; a suffix stays a `LIKE`. The reference edges need only the content hash of each returned blob, so the fresh path reads no tree for them. `head_file_graph_test.go` holds the count of tree opens, the equality of the two paths and the case-blind folders.
+The suffix condition of both paths is `graphSuffixCondition`, a `LIKE`. A folder is the pair of ranges of section 2 on the fresh path, a `UNION` inside `h.path IN (...)`; the path from the trees keeps the files whose folded path starts with a folded prefix (`blobIDsUnder`). Prefixes that start with another prefix are dropped in both. The reference edges need only the content hash of each returned blob, so the fresh path reads no tree for them. `head_file_graph_test.go` holds the count of tree opens, the equality of the two paths and the case-blind folders.
 
 ## 8. What a person sees
 
@@ -283,7 +322,7 @@ There is no new error, field or message. Log lines for the operator may name the
 
 | # | Question | Answer |
 |---|----------|--------|
-| 1 (Q-65) | Someone searches the folder `Docs/` but it is written `docs/`. What should they get? | The files, as today. The exact key stays, so two files that differ only in capitals are both listed. A second index answers the search. |
+| 1 (Q-65, Q-73) | Someone searches the folder `Docs/` but it is written `docs/`. What should they get? | The files, as today, and the same for every language, not only A to Z. The exact key stays, so two files that differ only in capitals are both listed. A folded copy answers the search. |
 | 2 (Q-66) | Which branches keep the quick list in a very large repository? | All, until the main file is nearly full, then none. The rebuild point is well below the drop point and the drop comes before the history move. |
 | 3 (Q-67) | May the list use a short number for each branch? | Yes, a short integer. |
 | 4 | A repository of about 100,000 files does not fit today, with or without the list. Must we support it now? | Not answered. The page recommends: not now, and record the limit. |

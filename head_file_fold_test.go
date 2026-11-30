@@ -1,7 +1,9 @@
 package mwanachamagit
 
 import (
+	"context"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -43,7 +45,7 @@ var foldedFolderCases = []struct {
 	{"sharp s in the search", []string{"straße/"}, []string{"STRASSE/b.md", "Straße/a.md", "strasse/c.md"}},
 	{"a capital with a diaeresis", []string{"ÜNAL/"}, []string{"Ünal/a.md", "ünal/b.md"}},
 	{"two spellings of one folder are both listed", []string{"ünal/"}, []string{"Ünal/a.md", "ünal/b.md"}},
-	{"two folders in two languages", []string{"москва/", "été/"}, []string{"МОСКВА/a.md", "Москва/c.md", "Été/menu.md", "москва/b.md"}},
+	{"two folders in two languages", []string{"москва/", "été/"}, []string{"Été/menu.md", "МОСКВА/a.md", "Москва/c.md", "москва/b.md"}},
 	{"nothing", []string{"été/x"}, []string{}},
 }
 
@@ -92,8 +94,97 @@ func TestHeadFileFold_TwoFilesThatDifferOnlyInCapitalsAreBothListed(t *testing.T
 func TestHeadFileFold_AFolderAndAFileTypeTogetherIgnoreCapitalsInTheFolder(t *testing.T) {
 	rf, main := foldedFolderRepo(t)
 	got := graphPaths(t, rf, QueryGraphRequest{BranchID: main, Folders: []string{"москва/", "ÉTÉ/"}, FileTypes: []string{"a.md", "menu.md"}})
-	want := []string{"МОСКВА/a.md", "Été/menu.md"}
+	want := []string{"Été/menu.md", "МОСКВА/a.md"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("folders and file types = %v, want %v", got, want)
+	}
+}
+
+func makeTheListsOlder(t *testing.T, m *gitManager) {
+	t.Helper()
+	for _, statement := range []string{
+		"DROP TABLE head_file_fold",
+		"ALTER TABLE head_file_branch DROP COLUMN fold_ready",
+		"CREATE INDEX head_file_folded ON head_file (branch_key, lower(path))",
+	} {
+		if err := m.db.Exec(statement).Error; err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	sqlDB, err := m.db.DB()
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if err := createHeadFileTables(sqlDB); err != nil {
+		t.Fatalf("open an older repository: %v", err)
+	}
+}
+
+func TestHeadFileFold_AnOlderListIsUpgradedWhenTheRepositoryOpensAndIsRebuiltByTheNextSearch(t *testing.T) {
+	rf, main := foldedFolderRepo(t)
+	m := transportManager(t, rf)
+	requireIndexed(t, rf, main, "before the upgrade")
+	makeTheListsOlder(t, m)
+
+	var indexes []string
+	if err := m.db.Raw("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'head_file_folded'").Scan(&indexes).Error; err != nil || len(indexes) != 0 {
+		t.Fatalf("indexes on lower() after opening = %v (%v), want none", indexes, err)
+	}
+	var ready int
+	if err := m.db.Raw("SELECT fold_ready FROM head_file_branch").Scan(&ready).Error; err != nil || ready != 0 {
+		t.Fatalf("fold_ready of an older list = %d (%v), want 0", ready, err)
+	}
+	got := graphPaths(t, rf, QueryGraphRequest{BranchID: main, Folders: []string{"москва/"}})
+	if want := []string{"МОСКВА/a.md", "Москва/c.md", "москва/b.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("folder москва/ on an older list = %v, want %v", got, want)
+	}
+	requireIndexed(t, rf, main, "after the search on an older list")
+}
+
+func TestHeadFileFold_AHeadMoveOnAnOlderListRebuildsIt(t *testing.T) {
+	rf, main := foldedFolderRepo(t)
+	m := transportManager(t, rf)
+	makeTheListsOlder(t, m)
+	writeFeatureFiles(t, rf, main, []featureFile{{Path: "Ärger/new.md", Content: "new\n"}})
+	requireIndexed(t, rf, main, "after a write on an older list")
+	got := graphPaths(t, rf, QueryGraphRequest{BranchID: main, Folders: []string{"ärger/"}})
+	if want := []string{"Ärger/new.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("folder ärger/ = %v, want %v", got, want)
+	}
+}
+
+func TestHeadFileFold_TheFoldedRowsFollowEveryWriteDeleteAndBranch(t *testing.T) {
+	rf, repo, main := newFeatureRepo(t)
+	writeFeatureFiles(t, rf, main.ID, []featureFile{{Path: "Été/a.md", Content: "a\n"}, {Path: "ΟΔΌΣ/b.md", Content: "b\n"}})
+	requireIndexed(t, rf, main.ID, "after the first write")
+	topic := repoFeatureBranch(t, rf, repo, "topic", "")
+	requireIndexed(t, rf, topic.ID, "after creating topic")
+	writeFeatureFiles(t, rf, topic.ID, []featureFile{{Path: "Été/c.md", Content: "c\n"}, {Path: "ΟΔΌΣ/b.md", Content: "changed\n"}})
+	headFileDelete(t, rf, topic.ID, "Été/a.md")
+	requireIndexed(t, rf, topic.ID, "after writes and a delete on topic")
+	requireIndexed(t, rf, main.ID, "main while topic moves")
+	headFileMerge(t, rf, topic.ID)
+	requireIndexed(t, rf, main.ID, "after merging topic")
+	if err := rf.DeleteBranch(context.Background(), topic.ID); err != nil {
+		t.Fatalf("DeleteBranch: %v", err)
+	}
+	requireDropped(t, rf, topic.ID, "after deleting topic")
+}
+
+func TestHeadFileFold_AFolderSearchIsARangeOnTheFoldedRows(t *testing.T) {
+	rf, main := foldedFolderRepo(t)
+	m := transportManager(t, rf)
+	requireIndexed(t, rf, main, "before the plan")
+	query := "EXPLAIN QUERY PLAN SELECT path FROM head_file_fold WHERE branch_key = 1 AND folded >= 'été/' AND folded < 'été0'"
+	var raw []struct{ Detail string }
+	if err := m.db.Raw(query).Scan(&raw).Error; err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	var details []string
+	for _, r := range raw {
+		details = append(details, r.Detail)
+	}
+	if plan := strings.Join(details, " | "); strings.Contains(plan, "SCAN") || !strings.Contains(plan, "SEARCH") {
+		t.Errorf("plan = %q, want a SEARCH on the primary key", plan)
 	}
 }

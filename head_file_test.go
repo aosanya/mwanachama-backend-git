@@ -171,27 +171,8 @@ func TestHeadFile_APushOfNewBranchesAndADeleteByPushKeepTheRowsRight(t *testing.
 	requireIndexed(t, s.rf, s.main, "main after deleting topic by push")
 }
 
-func rangeUpperBound(prefix string) (string, bool) {
-	bound := []byte(prefix)
-	for len(bound) > 0 && bound[len(bound)-1] == 0xFF {
-		bound = bound[:len(bound)-1]
-	}
-	if len(bound) == 0 {
-		return "", false
-	}
-	bound[len(bound)-1]++
-	return string(bound), true
-}
-
-func lowerASCIIForTest(s string) string {
-	out := []byte(s)
-	for i, c := range out {
-		if c >= 'A' && c <= 'Z' {
-			out[i] = c + 'a' - 'A'
-		}
-	}
-	return string(out)
-}
+const foldRangeCondition = " AND h.path IN (SELECT w.path FROM head_file w WHERE w.branch_key = h.branch_key AND w.path >= ? AND w.path < ?" +
+	" UNION SELECT g.path FROM head_file_fold g WHERE g.branch_key = h.branch_key AND g.folded >= ? AND g.folded < ?)"
 
 func TestHeadFile_AFolderRangeIgnoresCapitalLettersAndListsBothSpellings(t *testing.T) {
 	rf, _, main := newFeatureRepo(t)
@@ -199,7 +180,7 @@ func TestHeadFile_AFolderRangeIgnoresCapitalLettersAndListsBothSpellings(t *test
 	var files []featureFile
 	for _, path := range []string{
 		headFileDeepPath, "a/b/x.txt", "a-b.txt", "a0.txt", "docs/guide.md", "Docs/guide.md", "DOCS/Guide.md",
-		"docs/sub/more.md", "Docs/Sub/more.md", "docs-old/n.md", "docsz.md", "été/menu.md", "ética.md", "z.txt", "100%/a_b.md",
+		"docs/sub/more.md", "Docs/Sub/more.md", "docs-old/n.md", "docsz.md", "été/menu.md", "ÉTÉ/Menu.md", "ética.md", "z.txt", "100%/a_b.md",
 	} {
 		files = append(files, featureFile{Path: path, Content: path + "\n"})
 	}
@@ -211,13 +192,13 @@ func TestHeadFile_AFolderRangeIgnoresCapitalLettersAndListsBothSpellings(t *test
 		"docs/sub/", "Docs/SUB/", "é", "été/", "100%/", "z.txt", "Z.TXT", "missing/",
 	}
 	for _, prefix := range prefixes {
-		folded := lowerASCIIForTest(prefix)
+		folded := foldPath(prefix)
 		want := slices.DeleteFunc(slices.Clone(whole), func(f indexedFile) bool {
-			return !strings.HasPrefix(lowerASCIIForTest(f.Path), folded)
+			return !strings.HasPrefix(foldPath(f.Path), folded)
 		})
 		condition, args := "", []any{}
-		if upper, bounded := rangeUpperBound(folded); bounded {
-			condition, args = " AND lower(h.path) >= ? AND lower(h.path) < ?", []any{folded, upper}
+		if upper, bounded := prefixUpperBound(folded); bounded {
+			condition, args = foldRangeCondition, []any{folded, upper, folded, upper}
 		}
 		got, err := headFileBranchRows(m, main.ID, condition, args...)
 		if err != nil {
@@ -228,7 +209,7 @@ func TestHeadFile_AFolderRangeIgnoresCapitalLettersAndListsBothSpellings(t *test
 		}
 	}
 
-	both, err := headFileBranchRows(m, main.ID, " AND lower(h.path) >= ? AND lower(h.path) < ?", "docs/guide.md", "docs/guide.me")
+	both, err := headFileBranchRows(m, main.ID, foldRangeCondition, "docs/guide.md", "docs/guide.me", "docs/guide.md", "docs/guide.me")
 	if err != nil {
 		t.Fatalf("both spellings: %v", err)
 	}
@@ -258,7 +239,7 @@ func TestHeadFile_AFolderRangeUsesTheCaseBlindIndexAndAnExactPathUsesTheKey(t *t
 		t.Fatalf("branch_key type = %q (%v), want INTEGER", keyType, err)
 	}
 	plans := map[string]string{
-		"a case-blind folder": "SELECT path FROM head_file WHERE branch_key = 1 AND lower(path) >= 'docs/' AND lower(path) < 'docs0'",
+		"a case-blind folder": "SELECT path FROM head_file_fold WHERE branch_key = 1 AND folded >= 'docs/' AND folded < 'docs0'",
 		"an exact path":       "SELECT blob_sha FROM head_file WHERE branch_key = 1 AND path = 'README.md'",
 	}
 	for name, query := range plans {

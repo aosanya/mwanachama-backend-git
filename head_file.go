@@ -18,13 +18,21 @@ const (
 		tree_sha TEXT NOT NULL,
 		row_count INTEGER NOT NULL,
 		bytes INTEGER NOT NULL,
-		no_room INTEGER NOT NULL)`
-	createHeadFileSQL = `CREATE TABLE IF NOT EXISTS head_file (
+		no_room INTEGER NOT NULL,
+		fold_ready INTEGER NOT NULL DEFAULT 0)`
+	addFoldReadySQL    = `ALTER TABLE head_file_branch ADD COLUMN fold_ready INTEGER NOT NULL DEFAULT 0`
+	foldReadyColumnSQL = `SELECT count(*) FROM pragma_table_info('head_file_branch') WHERE name = 'fold_ready'`
+	createHeadFileSQL  = `CREATE TABLE IF NOT EXISTS head_file (
 		branch_key INTEGER NOT NULL,
 		path TEXT NOT NULL,
 		blob_sha BLOB NOT NULL,
 		PRIMARY KEY (branch_key, path)) WITHOUT ROWID`
-	createHeadFileFoldedSQL = `CREATE INDEX IF NOT EXISTS head_file_folded ON head_file (branch_key, lower(path))`
+	createHeadFileFoldSQL = `CREATE TABLE IF NOT EXISTS head_file_fold (
+		branch_key INTEGER NOT NULL,
+		folded TEXT NOT NULL,
+		path TEXT NOT NULL,
+		PRIMARY KEY (branch_key, folded, path)) WITHOUT ROWID`
+	dropLowerIndexSQL = `DROP INDEX IF EXISTS head_file_folded`
 
 	headFileRowFixedBytes = 110
 	headFileWriteChunk    = 300
@@ -44,10 +52,18 @@ func withHeadFileIndex() Option {
 }
 
 func createHeadFileTables(db *sql.DB) error {
-	for _, statement := range []string{createHeadFileBranchSQL, createHeadFileSQL, createHeadFileFoldedSQL} {
+	for _, statement := range []string{createHeadFileBranchSQL, createHeadFileSQL, createHeadFileFoldSQL, dropLowerIndexSQL} {
 		if _, err := db.Exec(statement); err != nil {
 			return err
 		}
+	}
+	var hasFoldReady int
+	if err := db.QueryRow(foldReadyColumnSQL).Scan(&hasFoldReady); err != nil {
+		return err
+	}
+	if hasFoldReady == 0 {
+		_, err := db.Exec(addFoldReadySQL)
+		return err
 	}
 	return nil
 }
@@ -60,6 +76,7 @@ type headBranchRow struct {
 	RowCount     int64
 	Bytes        int64
 	NoRoom       int
+	FoldReady    int
 }
 
 type fileChange struct {
@@ -150,6 +167,9 @@ func (m *gitManager) indexHeadMove(ctx context.Context, branchID, previousHead, 
 	if found && row.NoRoom == 1 {
 		return m.tryDroppedHeadFilesAgain(ctx, row, newHead, root)
 	}
+	if found && row.FoldReady == 0 {
+		return m.replaceFromWalk(ctx, row, newHead, root, m.headIndex.dropAtBytes, true)
+	}
 	if !found {
 		if row, found, err = m.startHeadFiles(ctx, branchID, previousHead, sourceBranchID); err != nil || !found {
 			return err
@@ -170,6 +190,7 @@ func (m *gitManager) forgetHeadFiles(ctx context.Context, branchID string) error
 		return nil
 	}
 	statements := []string{
+		"DELETE FROM head_file_fold WHERE branch_key IN (SELECT branch_key FROM head_file_branch WHERE branch_id = ?)",
 		"DELETE FROM head_file WHERE branch_key IN (SELECT branch_key FROM head_file_branch WHERE branch_id = ?)",
 		"DELETE FROM head_file_branch WHERE branch_id = ?",
 	}
@@ -185,7 +206,7 @@ func (m *gitManager) forgetEveryHeadFile(ctx context.Context) error {
 	if m.headIndex == nil {
 		return nil
 	}
-	for _, statement := range []string{"DELETE FROM head_file", "DELETE FROM head_file_branch"} {
+	for _, statement := range []string{"DELETE FROM head_file_fold", "DELETE FROM head_file", "DELETE FROM head_file_branch"} {
 		if err := m.db.WithContext(ctx).Exec(statement).Error; err != nil {
 			return err
 		}
@@ -194,7 +215,7 @@ func (m *gitManager) forgetEveryHeadFile(ctx context.Context) error {
 }
 
 func (m *gitManager) dropEveryHeadFileList(ctx context.Context) error {
-	for _, statement := range []string{"DELETE FROM head_file", "UPDATE head_file_branch SET no_room = 1"} {
+	for _, statement := range []string{"DELETE FROM head_file_fold", "DELETE FROM head_file", "UPDATE head_file_branch SET no_room = 1"} {
 		if err := m.db.WithContext(ctx).Exec(statement).Error; err != nil {
 			return err
 		}
@@ -208,7 +229,7 @@ func (m *gitManager) freshHeadFilesOf(ctx context.Context, branchID string) (hea
 		return headBranchRow{}, false, err
 	}
 	head, err := m.headOfBranch(ctx, branchID)
-	if err != nil || head == "" || head != row.HeadCommitID {
+	if err != nil || head == "" || head != row.HeadCommitID || row.FoldReady == 0 {
 		return headBranchRow{}, false, err
 	}
 	return row, true, nil
@@ -267,15 +288,24 @@ func (m *gitManager) copyHeadFiles(ctx context.Context, branchID string, source 
 	if err != nil {
 		return headBranchRow{}, false, err
 	}
-	copied := "INSERT INTO head_file (branch_key, path, blob_sha) SELECT ?, path, blob_sha FROM head_file WHERE branch_key = ?"
-	err = m.db.WithContext(ctx).Exec(copied, row.BranchKey, source.BranchKey).Error
-	return row, err == nil, err
+	copied := []string{
+		"DELETE FROM head_file_fold WHERE branch_key = ?",
+		"INSERT INTO head_file (branch_key, path, blob_sha) SELECT ?, path, blob_sha FROM head_file WHERE branch_key = ?",
+		"INSERT INTO head_file_fold (branch_key, folded, path) SELECT ?, folded, path FROM head_file_fold WHERE branch_key = ?",
+	}
+	arguments := [][]any{{row.BranchKey}, {row.BranchKey, source.BranchKey}, {row.BranchKey, source.BranchKey}}
+	for i, statement := range copied {
+		if err := m.db.WithContext(ctx).Exec(statement, arguments[i]...).Error; err != nil {
+			return row, false, err
+		}
+	}
+	return row, true, nil
 }
 
 func (m *gitManager) insertHeadBranch(ctx context.Context, row headBranchRow) (headBranchRow, error) {
-	insert := `INSERT INTO head_file_branch (branch_id, head_commit_id, tree_sha, row_count, bytes, no_room) VALUES (?, ?, ?, ?, ?, ?)
+	insert := `INSERT INTO head_file_branch (branch_id, head_commit_id, tree_sha, row_count, bytes, no_room, fold_ready) VALUES (?, ?, ?, ?, ?, ?, 1)
 		ON CONFLICT(branch_id) DO UPDATE SET head_commit_id = excluded.head_commit_id, tree_sha = excluded.tree_sha,
-		row_count = excluded.row_count, bytes = excluded.bytes, no_room = excluded.no_room`
+		row_count = excluded.row_count, bytes = excluded.bytes, no_room = excluded.no_room, fold_ready = 1`
 	err := m.db.WithContext(ctx).Exec(insert, row.BranchID, row.HeadCommitID, row.TreeSHA, row.RowCount, row.Bytes, row.NoRoom).Error
 	if err != nil {
 		return headBranchRow{}, err
@@ -337,6 +367,9 @@ func (m *gitManager) writeHeadChanges(ctx context.Context, row headBranchRow, ne
 			return m.saveHeadBranch(ctx, next)
 		}
 	}
+	if err := m.deleteFoldRows(ctx, row.BranchKey, removed); err != nil {
+		return err
+	}
 	if err := m.deleteHeadFileRows(ctx, row.BranchKey, removed); err != nil {
 		return err
 	}
@@ -361,6 +394,48 @@ func (m *gitManager) deleteHeadFileRows(ctx context.Context, branchKey int64, ch
 	return nil
 }
 
+func (m *gitManager) deleteFoldRows(ctx context.Context, branchKey int64, removed []fileChange) error {
+	var changes []fileChange
+	for _, c := range removed {
+		if foldPath(c.path) != c.path {
+			changes = append(changes, c)
+		}
+	}
+	for start := 0; start < len(changes); start += headFoldPageRows {
+		chunk := changes[start:min(start+headFoldPageRows, len(changes))]
+		args := []any{branchKey}
+		for _, c := range chunk {
+			args = append(args, foldPath(c.path), c.path)
+		}
+		query := "DELETE FROM head_file_fold WHERE branch_key = ? AND (folded = ? AND path = ?" + strings.Repeat(" OR folded = ? AND path = ?", len(chunk)-1) + ")"
+		if err := m.db.WithContext(ctx).Exec(query, args...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *gitManager) insertFoldRows(ctx context.Context, branchKey int64, changes []fileChange) error {
+	var added []fileChange
+	for _, c := range changes {
+		if c.oldSHA == "" && foldPath(c.path) != c.path {
+			added = append(added, c)
+		}
+	}
+	for start := 0; start < len(added); start += headFileWriteChunk {
+		chunk := added[start:min(start+headFileWriteChunk, len(added))]
+		args := make([]any, 0, 3*len(chunk))
+		for _, c := range chunk {
+			args = append(args, branchKey, foldPath(c.path), c.path)
+		}
+		query := "INSERT OR REPLACE INTO head_file_fold (branch_key, folded, path) VALUES (?, ?, ?)" + strings.Repeat(", (?, ?, ?)", len(chunk)-1)
+		if err := m.db.WithContext(ctx).Exec(query, args...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *gitManager) insertHeadFileRows(ctx context.Context, branchKey int64, changes []fileChange) error {
 	for start := 0; start < len(changes); start += headFileWriteChunk {
 		chunk := changes[start:min(start+headFileWriteChunk, len(changes))]
@@ -377,7 +452,7 @@ func (m *gitManager) insertHeadFileRows(ctx context.Context, branchKey int64, ch
 			return err
 		}
 	}
-	return nil
+	return m.insertFoldRows(ctx, branchKey, changes)
 }
 
 func (m *gitManager) tryDroppedHeadFilesAgain(ctx context.Context, row headBranchRow, newHead, root string) error {
@@ -424,6 +499,9 @@ func (m *gitManager) replaceHeadFiles(ctx context.Context, row headBranchRow, ne
 	if err != nil {
 		return err
 	}
+	if err := m.db.WithContext(ctx).Exec("DELETE FROM head_file_fold WHERE branch_key = ?", stored.BranchKey).Error; err != nil {
+		return err
+	}
 	return m.insertHeadFileRows(ctx, stored.BranchKey, changes)
 }
 
@@ -433,6 +511,7 @@ func (m *gitManager) removeHeadFilesOfGoneBranches(ctx context.Context) error {
 	}
 	gone := fmt.Sprintf("branch_id NOT IN (SELECT id FROM %s WHERE NOT deleted)", m.tables.Branches)
 	statements := []string{
+		"DELETE FROM head_file_fold WHERE branch_key IN (SELECT branch_key FROM head_file_branch WHERE " + gone + ")",
 		"DELETE FROM head_file WHERE branch_key IN (SELECT branch_key FROM head_file_branch WHERE " + gone + ")",
 		"DELETE FROM head_file_branch WHERE " + gone,
 	}
