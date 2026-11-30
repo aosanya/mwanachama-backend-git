@@ -217,6 +217,12 @@ func (h *smartHTTPHandler) receivePack(w http.ResponseWriter, r *http.Request, r
 		http.Error(w, pushNotRecorded, http.StatusInternalServerError)
 		return
 	}
+	refusedStatuses := splitRefused(req, h.m.commandsOnMovedBranches(r.Context(), repoName, req))
+	if len(req.Commands) == 0 && len(refusedStatuses) > 0 {
+		discardPackfile(req)
+		writeReceiveStatus(w, refusalReport(refusedStatuses))
+		return
+	}
 	previous := refsBeforePush(repo.Storer, req)
 
 	status, err := sess.ReceivePack(r.Context(), req)
@@ -237,6 +243,9 @@ func (h *smartHTTPHandler) receivePack(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	rejectUnrecorded(status, failed)
+	if status != nil {
+		status.CommandStatuses = append(status.CommandStatuses, refusedStatuses...)
+	}
 
 	setNoCacheHeaders(w)
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")

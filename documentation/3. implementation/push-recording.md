@@ -21,6 +21,10 @@ Three steps used to log and carry on after a failure and now fail the record: se
 
 The handler for a repository kept in its own file already answered a recording failure in the report (`pushFailureMessage`) and is unchanged.
 
+## A push over a changed branch is refused
+
+Before the push is accepted, a pushed branch whose old SHA is not the branch row's SHA is refused with `pushBranchChanged` and its ref is not moved; the head move checks the same SHA again, and that failure puts the ref back and gives the same answer instead of "push again". See [Moving a branch head](branch-head-moves.md#a-push-into-the-shared-database).
+
 ## Tests
 
 - `git_smarthttp_shared_push_postgres_test.go` (integration tag, needs `POSTGRES_URL`): a push with folders, then a second push, lists every commit and file.

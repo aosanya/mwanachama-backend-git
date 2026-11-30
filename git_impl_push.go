@@ -63,12 +63,13 @@ func (m *gitManager) indexPushedBranchFrom(ctx context.Context, repo *gogit.Repo
 	if err != nil {
 		return err
 	}
-	branchID, err := m.findOrCreatePushedBranch(ctx, repoRow.ID, repoRow.Name, branchRef, models.NowRFC3339())
+	expected, err := m.expectedTipOfPush(ctx, repoRow.ID, branchRef, oldSHA, newSHA)
 	if err != nil {
-		return fmt.Errorf("IndexPushedBranch %s/%s: resolve branch row: %w", repoRow.Name, branchRef, err)
+		return fmt.Errorf("IndexPushedBranch %s/%s: %w", repoRow.Name, branchRef, err)
 	}
-	if _, err := m.advanceBranchHead(ctx, branchID, indexed.head.ID, ""); err != nil {
-		return fmt.Errorf("IndexPushedBranch %s/%s: advance branch head: %w", repoRow.Name, branchRef, err)
+	branchID, err := m.movePushedBranch(ctx, repoRow, branchRef, expected, indexed.head)
+	if err != nil {
+		return err
 	}
 	m.announcePush(ctx, repoRow, branchRef, newSHA, branchID, indexed, start)
 	return nil
@@ -118,6 +119,17 @@ func (m *gitManager) findPushedBranch(ctx context.Context, repoID, branchRef str
 		return models.Branch{}, false, fmt.Errorf("find branch %q: %w", branchRef, err)
 	}
 	return row, row.ID != "", nil
+}
+
+func (m *gitManager) expectedTipOfPush(ctx context.Context, repoID, branchRef, oldSHA, newSHA string) (string, error) {
+	branch, found, err := m.findPushedBranch(ctx, repoID, branchRef)
+	if err != nil {
+		return "", err
+	}
+	if found && branch.SHA == newSHA {
+		return newSHA, nil
+	}
+	return oldSHA, nil
 }
 
 func expectedBranchSHA(oldSHA string) string {
