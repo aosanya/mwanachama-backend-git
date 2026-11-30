@@ -68,4 +68,4 @@ var ErrImportNeedsRepositoryFile = errors.New("importing a repository is not sup
 
 var ErrRepositoryFull = errors.New("this repository cannot take new changes right now")
 
-var ErrRepositoryMustBeConverted = errors.New("this repository is still one database file and must be converted to a repository folder before it can store or read file bytes")
+var ErrRepositoryMustBeConverted = errors.New("the repository could not be read")

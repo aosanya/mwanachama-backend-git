@@ -87,7 +87,7 @@ An object too big for an empty objects file is reachable only when the file limi
 
 Callers wrap these as before, so the answers read, for example, "ReadFile: the repository could not be read", a push's "[remote rejected] topic -> topic (the hub could not record this push: store bytes of <sha>: the repository could not be read)", and the smart HTTP handler's 500 "internal error: the repository could not be read". The declared routes and the tools already answered "internal error" for these, because none of them is in the sentinel table; only the too-large case now answers in words.
 
-`ErrRepositoryFull` (G141) and `ErrRepositoryMustBeConverted` (G139) are not changed here.
+`ErrRepositoryFull` (G141) reads "this repository cannot take new changes right now" and `ErrRepositoryMustBeConverted` (G139) reads "the repository could not be read"; both keep their symbols, so `errors.Is` still finds them, and `errors_plain_test.go` checks their words.
 
 ## Querying across files
 
