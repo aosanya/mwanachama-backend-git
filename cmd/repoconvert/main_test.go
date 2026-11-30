@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +193,60 @@ func TestRepoconvert_AConversionPrintsTheFolderAndTheSizeOfEveryFileAndKeepsTheO
 		}
 	}
 	f.requireUntouched(t, "after a conversion")
+}
+
+func (f oldFile) contentUnder(t *testing.T, folder string) map[string]string {
+	t.Helper()
+	listed, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatalf("read %s: %v", folder, err)
+	}
+	found := map[string]string{}
+	for _, e := range listed {
+		raw, err := os.ReadFile(filepath.Join(folder, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		found[e.Name()] = string(raw)
+	}
+	return found
+}
+
+func TestRepoconvert_ASecondRunIntoTheSameAgencyFolderFailsAndLeavesTheConvertedFolderAsItIs(t *testing.T) {
+	f := buildOldFile(t)
+	if code, _, stderr := runCommand(t, "-spec", specPath, f.path, f.agency); code != 0 {
+		t.Fatalf("first run: exit = %d, stderr = %q", code, stderr)
+	}
+	folders := f.subfolders(t)
+	if len(folders) != 1 {
+		t.Fatalf("folders = %v, want exactly one made", folders)
+	}
+	folder := filepath.Join(f.agency, folders[0])
+	if err := os.WriteFile(filepath.Join(folder, "saved-since"), []byte("saved since\n"), 0o644); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	before := f.contentUnder(t, folder)
+
+	code, stdout, stderr := runCommand(t, "-spec", specPath, f.path, f.agency)
+
+	if code != 1 {
+		t.Errorf("second run: exit = %d, stdout = %q, want 1", code, stdout)
+	}
+	for _, want := range []string{git.ErrRepositoryUpToDate.Error(), f.path, f.agency} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	if strings.Contains(stdout, "catalog entry to register") {
+		t.Errorf("stdout = %q, want no entry to register", stdout)
+	}
+	if after := f.contentUnder(t, folder); !maps.Equal(after, before) {
+		t.Errorf("the converted folder changed on the second run: %d files before, %d after", len(before), len(after))
+	}
+	if again := f.subfolders(t); !slices.Equal(again, folders) {
+		t.Errorf("folders = %v, want %v", again, folders)
+	}
+	f.requireUntouched(t, "after a second run")
 }
 
 func TestRepoconvert_ArgumentsThatAreMissingAreRefusedWithUsageAndNothingIsRead(t *testing.T) {
