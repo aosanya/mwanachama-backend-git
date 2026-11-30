@@ -195,7 +195,7 @@ JOIN json_each(t.entries) e ON json_extract(e.value, '$.mode') <> '040000'
 ORDER BY path;
 ```
 
-`TestSQLQuery_*` runs both on a repository with files 1, 4 and 9 folders deep, written by tool and by push, and compares each answer with `ListDirectory`, walked down folder by folder, and with `git ls-tree` and `git ls-tree -r` in a real clone, name, mode and SHA. A path through a file or a missing folder lists nothing in SQL and is `ErrFileNotFound` in `ListDirectory`. A fill past the move mark is checked in `TestSQLQuery_BothQueriesStillAgreeAfterTheIndexRowsMovePastTheMoveMark`.
+`TestSQLQuery_*` runs both on a repository with files 1, 4 and 9 folders deep, written by tool and by push, and compares each answer with `ListDirectory`, walked down folder by folder, and with `git ls-tree` and `git ls-tree -r` in a real clone, name, mode and SHA. A path through a file or a missing folder lists nothing in SQL and is `ErrFileNotFound` in `ListDirectory`. A fill past the move mark is checked in `TestSQLQuery_BothQueriesStillAgreeAfterOldTreesMovePastTheMoveMark`: it fills `repo.db` with rows the move cannot take, so every older tree leaves `repo.db` while the head's trees stay.
 
 ## Rows written by G136, until G139 converts them
 

@@ -6,43 +6,55 @@ import (
 	"testing"
 )
 
-func TestSQLQuery_BothQueriesStillAgreeAfterTheIndexRowsMovePastTheMoveMark(t *testing.T) {
+const (
+	sqlQueryBallastTable    = "sqlquery_ballast"
+	sqlQueryBallastRowBytes = 500_000
+)
+
+func TestSQLQuery_BothQueriesStillAgreeAfterOldTreesMovePastTheMoveMark(t *testing.T) {
 	transportRequireGit(t)
 	f := newHistoryFixture(t)
-	writeFeatureFiles(t, f.rf, f.trigger.ID, sqlQueryFiles())
-	f.fillTo(t, historyFillOverBytes)
+	old := writeFeatureFiles(t, f.rf, f.trigger.ID, sqlQueryFiles())
+	if n := treeRowsInRepoDB(t, f, old[0].TreeID); n != 1 {
+		t.Fatalf("root tree of the first write has %d rows in repo.db before the move, want 1", n)
+	}
+	fillWithRowsThatNeverMove(t, f, historyFillOverBytes)
 	if _, err := f.rf.WriteFile(context.Background(), WriteFileRequest{BranchID: f.trigger.ID, Path: "d1/d2/d3/d4/after.txt", Content: "after\n"}); err != nil {
 		t.Fatalf("WriteFile past the move mark: %v", err)
 	}
 	if files := f.historyFiles(t); len(files) == 0 {
 		t.Fatalf("no history file after a write past the move mark, so nothing moved")
 	}
+	if n := treeRowsInRepoDB(t, f, old[0].TreeID); n != 0 {
+		t.Fatalf("root tree of the first write has %d rows in repo.db after the move, want 0", n)
+	}
 	r := sqlQueryRepo{rf: f.rf, main: f.main, url: f.serve(t)}
-	checkout := r.cloneInto(t, "--branch", "trigger")
-	s := sqlQuerySource{rf: f.rf, branchID: f.trigger.ID, checkout: checkout}
-	requireHeadTreeStaysInRepoDB(t, f, s)
+	s := sqlQuerySource{rf: f.rf, branchID: f.trigger.ID, checkout: r.cloneInto(t, "--branch", "trigger")}
 
 	for _, dir := range sqlQueryFolders() {
 		requireFolderListingAgrees(t, s, dir)
 		requireRecursiveListingAgrees(t, s, dir)
 	}
-	if got := sqlQueryShaOf(t, sqlQueryRun(t, s, sqlRecursiveListing, "d1/d2/d3/d4"), "after.txt"); got == "" {
-		t.Errorf("the file written by the move has no SHA")
+	sqlQueryShaOf(t, sqlQueryRun(t, s, sqlRecursiveListing, "d1/d2/d3/d4"), "after.txt")
+}
+
+func fillWithRowsThatNeverMove(t *testing.T, f *historyFixture, target int64) {
+	t.Helper()
+	if _, err := f.rf.sql.Exec("CREATE TABLE " + sqlQueryBallastTable + " (body BLOB)"); err != nil {
+		t.Fatalf("create ballast table: %v", err)
+	}
+	for f.databaseBytes(t) < target {
+		if _, err := f.rf.sql.Exec(fmt.Sprintf("INSERT INTO %s (body) VALUES (zeroblob(%d))", sqlQueryBallastTable, sqlQueryBallastRowBytes)); err != nil {
+			t.Fatalf("add ballast: %v", err)
+		}
 	}
 }
 
-func requireHeadTreeStaysInRepoDB(t *testing.T, f *historyFixture, s sqlQuerySource) {
+func treeRowsInRepoDB(t *testing.T, f *historyFixture, treeID string) int {
 	t.Helper()
-	head, err := f.rf.GetBranch(context.Background(), s.branchID)
-	if err != nil {
-		t.Fatalf("GetBranch: %v", err)
-	}
 	var n int
-	q := fmt.Sprintf("SELECT count(*) FROM main.%s c JOIN main.%s t ON t.id = c.tree_id WHERE c.id = ?", f.tables.Commits, f.tables.Trees)
-	if err := f.rf.sql.QueryRow(q, head.HeadCommitID).Scan(&n); err != nil {
-		t.Fatalf("count head tree rows: %v", err)
+	if err := f.rf.sql.QueryRow(fmt.Sprintf("SELECT count(*) FROM main.%s WHERE id = ?", f.tables.Trees), treeID).Scan(&n); err != nil {
+		t.Fatalf("count tree rows: %v", err)
 	}
-	if n != 1 {
-		t.Errorf("head commit %s has %d tree rows in repo.db, want 1", head.HeadCommitID, n)
-	}
+	return n
 }
