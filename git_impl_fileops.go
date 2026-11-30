@@ -460,13 +460,20 @@ func (m *gitManager) ListDirectory(ctx context.Context, branchID, path string) (
 		return []FileEntry{}, nil
 	}
 
-	// Find all blobs reachable from the HEAD commit.
+	if m.treesAsEntries() {
+		listed, err := m.walkedDirectory(ctx, branch.HeadCommitID, path)
+		if !errors.Is(err, errTreeNotStored) {
+			if err != nil {
+				return nil, fmt.Errorf("ListDirectory: %w", err)
+			}
+			return listed, nil
+		}
+	}
 	blobs, err := m.allBlobsAtCommit(ctx, branch.HeadCommitID)
 	if err != nil {
 		return nil, fmt.Errorf("ListDirectory: %w", err)
 	}
 
-	// Normalise the query path: trim leading/trailing slashes.
 	queryDir := strings.Trim(path, "/")
 
 	seen := make(map[string]bool)
@@ -597,8 +604,13 @@ func (m *gitManager) Diff(ctx context.Context, fromRef, toRef string) ([]FileDif
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-// findBlobAtCommit traverses the commit's tree(s) to find a blob matching path.
 func (m *gitManager) findBlobAtCommit(ctx context.Context, commitID, path string) (models.Blob, error) {
+	if m.treesAsEntries() {
+		blob, err := m.walkedBlobAt(ctx, commitID, path)
+		if !errors.Is(err, errTreeNotStored) {
+			return blob, err
+		}
+	}
 	blobs, err := m.allBlobsAtCommit(ctx, commitID)
 	if err != nil {
 		return models.Blob{}, err
