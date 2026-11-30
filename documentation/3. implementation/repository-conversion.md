@@ -104,7 +104,7 @@ Two guards, both before anything is written, so a refusal changes nothing.
 
 The second guard is what stops a copy of an old file (`widgets-copy.db` of a repository already converted as `widgets`) from becoming a second folder: the folder name comes from the file name, so the check on `<agency>/<name>` never sees the first folder, and the in-memory catalog of `cmd/repoconvert` only knows the file being converted. A folder of this repository that is still marked `unfinished` refuses the run the same way, and is removed by hand or finished by running its own old file again.
 
-The two refusals are plain sentences: `another copy into this agency is running; wait for it to finish and try again; nothing was changed` and `the repository is already up to date; nothing was changed`. Neither names a file, a folder or how the repository is kept (D-35).
+The two refusals are plain sentences: `another copy into the same place is running; wait for it to finish and try again; nothing was changed` and `the repository is already up to date; nothing was changed`. Neither names a file, a folder or how the repository is kept (D-35).
 
 ## What a caller sees
 
@@ -115,7 +115,7 @@ Hub decision D-35 applies: no answer names `repo.db`, an objects file, a segment
 | A hash does not match | `object <sha>: stored content does not match its recorded hash` | `ErrContentTampered` |
 | A commit or tree has no bytes | `object <sha>: object is not stored` | `ErrObjectNotFound` |
 | The catalog already names a folder for it, or the folder is there and finished or used, or another folder of the agency holds the repository | `the repository is already up to date; nothing was changed` | `ErrRepositoryUpToDate` |
-| Another run holds the agency folder | `another copy into this agency is running; wait for it to finish and try again; nothing was changed` | `ErrAnotherCopyRunning` |
+| Another run holds the agency folder | `another copy into the same place is running; wait for it to finish and try again; nothing was changed` | `ErrAnotherCopyRunning` |
 | Something that is not a repository folder is where the folder would go, any other step fails, or `afterObjects` stops the run | `the repository could not be copied; the original is unchanged` | `ErrRepositoryCopyFailed` and the cause |
 | A step fails on a lock | `ErrRepositoryBusy`, as everywhere else | `ErrRepositoryBusy` and the cause |
 

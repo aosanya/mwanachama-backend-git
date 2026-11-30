@@ -99,8 +99,8 @@ func TestConvertRepositoryFile_ARunWhileAnotherRunHoldsTheAgencyFolderIsRefusedA
 	if folders := foldersIn(t, f.folder); len(folders) != 1 {
 		t.Errorf("folders = %v, want exactly one", folders)
 	}
-	if _, err := os.Lstat(filepath.Join(f.folder, agencyLockName)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the agency folder is still held after both runs: %v", err)
+	if _, err := os.Lstat(filepath.Join(f.folder, targetLockName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder is still held after both runs: %v", err)
 	}
 	entry := requireFolderEntry(t, f)
 	if folders := foldersIn(t, f.folder); len(folders) == 1 && folders[0] != entry.FolderName {

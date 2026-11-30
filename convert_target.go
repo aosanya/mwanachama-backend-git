@@ -11,18 +11,18 @@ import (
 	"github.com/aosanya/mwanachama-backend-shared/spec"
 )
 
-const agencyLockName = ".copying.lock"
+const targetLockName = ".copying.lock"
 
-const agencyLockAttempts = 5
+const targetLockAttempts = 5
 
-var ErrAnotherCopyRunning = errors.New("another copy into this agency is running; wait for it to finish and try again; nothing was changed")
+var ErrAnotherCopyRunning = errors.New("another copy into the same place is running; wait for it to finish and try again; nothing was changed")
 
-func lockAgencyFolder(folder string) (func(), error) {
+func lockTargetFolder(folder string) (func(), error) {
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(folder, agencyLockName)
-	for attempt := 0; attempt < agencyLockAttempts; attempt++ {
+	path := filepath.Join(folder, targetLockName)
+	for attempt := 0; attempt < targetLockAttempts; attempt++ {
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 		if err != nil {
 			return nil, err
@@ -54,8 +54,8 @@ func lockFileIsCurrent(file *os.File, path string) bool {
 	return err == nil && os.SameFile(held, current)
 }
 
-func refuseRepositoryAlreadyInAgency(ctx context.Context, agency, ownName, repoID string, s *spec.Spec) error {
-	listed, err := os.ReadDir(agency)
+func refuseRepositoryAlreadyInTarget(ctx context.Context, target, ownName, repoID string, s *spec.Spec) error {
+	listed, err := os.ReadDir(target)
 	if err != nil {
 		return err
 	}
@@ -63,12 +63,12 @@ func refuseRepositoryAlreadyInAgency(ctx context.Context, agency, ownName, repoI
 		if !entry.IsDir() || entry.Name() == ownName || !isPlainRepositoryFolderName(entry.Name()) {
 			continue
 		}
-		path := filepath.Join(agency, entry.Name())
+		path := filepath.Join(target, entry.Name())
 		if !fileExists(filepath.Join(path, repoDatabaseName)) {
 			continue
 		}
 		if folderHoldsRepository(ctx, path, repoID, s) {
-			slog.Default().Warn("the agency folder already holds the repository and is left as it is", "folder", path)
+			slog.Default().Warn("the target folder already holds the repository and is left as it is", "folder", path)
 			return convertRefusal{ErrRepositoryUpToDate}
 		}
 	}
@@ -78,7 +78,7 @@ func refuseRepositoryAlreadyInAgency(ctx context.Context, agency, ownName, repoI
 func folderHoldsRepository(ctx context.Context, folder, repoID string, s *spec.Spec) bool {
 	file, err := openOldFile(ctx, filepath.Join(folder, repoDatabaseName), s)
 	if err != nil {
-		slog.Default().Warn("a folder in the agency could not be read and was skipped", "folder", folder, "error", err.Error())
+		slog.Default().Warn("a folder beside it could not be read and was skipped", "folder", folder, "error", err.Error())
 		return false
 	}
 	defer func() { _ = file.close() }()
