@@ -1,6 +1,6 @@
 # Index history files: old index rows move out of `repo.db`
 
-Hub issue G141, phase 8 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). This page is the design of todo TD-7001. The build waits until G142 is in Review, because G142 is still changing the tree and commit rows and the write paths. Code names below are as of commit `04178d7`.
+Hub issue G141, phase 8 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). This page is the design of todo TD-7001, brought in line with the build of todos TD-7267 to TD-7269 (files `historyfile.go`, `historyfile_move.go`, `historyfile_read.go`). Where the build differs from the first design, this page says what was built.
 
 What the owner decided:
 
@@ -101,18 +101,18 @@ Named constants in `repofile_cap.go`, next to `repoFileMaxBytes`:
 | `historyFileMaxBytes` | `repoFileMaxBytes` (40,000,000) | The cap of one history file, through `max_page_count` as for every file. |
 | `historyProtectedDepth` | 50 | The starting depth of section 3. |
 
-`repo.db`'s size is `page_count` times `page_size`. It is read after each locked write, which costs microseconds. Free pages need not be subtracted, because every move ends with `VACUUM`.
+`repo.db`'s size is `page_count` times `page_size`. It is read before and after each tool write, merge, rebase and push, which costs microseconds. Free pages need not be subtracted, because every move ends with `VACUUM`.
 
 Why these numbers:
 
 - 30 MB leaves 10 MB under the cap for one large write: a push of about 130 commits at 75 KB each, or a merge, before the next check.
 - Moving down to 20 MB frees about 10 MB a move. That is about 140 tool commits between moves while Q-53 holds, and about 1,900 after G143. The move's cost (section 5) is paid that rarely.
-- Ten MB a move fills a 40 MB history file in about four moves. Ten attached files then hold 400 MB of moved rows: about 5,700 commits at 75 KB, or about 75,000 after G143.
+- Ten MB a move fills a 40 MB history file in about four moves. Each file then holds about 530 commits at 75 KB, or about 7,400 after G143, and the number of files has no limit (Q-63).
 - A lower mark much lower (10 MB) would move rows that recent reads need. A mark much higher (25 MB) would move twice as often and rewrite a 25 MB file under git each time.
 
 ## 5. The move, and what a crash leaves
 
-The move runs inside `WithMergeLock`, at the end of the write that crossed the threshold, on its own connection to `repo.db`. It is synchronous. It also runs on a write that SQLite refused as full: the move runs, then the write is tried once more (section 9).
+The move runs inside the write that crosses the threshold (Q-64), under `WithMergeLock`: before the write when `repo.db` is already at the mark, after it when the write took it there, and once more when SQLite refused the write as full, after which the write is tried again (section 9). It runs on one connection taken from the pool, so a caller that wants the database meanwhile waits for it. It is synchronous. Writes by tool, merge, rebase and push run it. Import and fetch jobs do not.
 
 New table in `repo.db`, created like `object_segment`:
 
@@ -126,22 +126,22 @@ CREATE TABLE IF NOT EXISTS history_segment (
   vacuum_due INTEGER NOT NULL)
 ```
 
-A history file `history-NNNN.db` holds the five tables with the same physical names and the same DDL as `repo.db`, copied from its `sqlite_master`, so a read can name `hN.<table>` without mapping.
+A history file `history-NNNN.db` holds the five tables with the same physical names and the same DDL as `repo.db`, copied from its `sqlite_master`, so a read names the same table in whichever file it asks.
 
 | Step | What happens | A crash here leaves |
 |------|--------------|---------------------|
 | 0 | Finish any half-done move (below). | — |
-| 1 | Choose the rows (section 3) into a TEMP table of keys per table. Read only. | Nothing changed. |
+| 1 | Choose the rows (section 3) into a TEMP table of keys: tree ids for stages 1 and 2, commit ids for stage 3. Read only. | Nothing changed. |
 | 2 | If there is no filling history file, create `history-NNNN.db` with the five tables, then save its `history_segment` row. File first, row second, as for objects files. | An empty file no row names. The next move reuses its number. |
 | 3 | Set `pending = 1` on the filling file's row and commit `repo.db`. | `pending` with nothing copied. The next open deletes nothing and clears it. |
 | 4 | Attach the filling file read-write. In one transaction on that file: `INSERT OR IGNORE INTO h.<table> SELECT * FROM main.<table> WHERE` key in the chosen set, for each table. Commit with `synchronous=FULL`. If SQLite answers that the file is full, roll back, seal it (`sealed = 1`, counts saved) and start the next number at step 2. | A hot journal in the history file. Opening it read-write rolls the partial insert back, so this is the same as step 3. |
-| 5 | One `BEGIN IMMEDIATE` transaction on `repo.db`: delete the chosen keys from the five tables where the history file holds them, update `row_count` and `bytes`, set `pending = 0` and `vacuum_due = 1`. | A hot journal in `repo.db`, rolled back on open. `pending` is still 1, so step 5 runs again. |
+| 5 | One `BEGIN IMMEDIATE` transaction on `repo.db`: delete from the five tables every row whose key the history file holds, update `row_count` and `bytes`, set `pending = 0` and `vacuum_due = 1`. | A hot journal in `repo.db`, rolled back on open. `pending` is still 1, so step 5 runs again. |
 | 6 | `VACUUM` `repo.db`, then set `vacuum_due = 0`. | `VACUUM` is one transaction and rolls back whole. `vacuum_due` is still 1, so the next open vacuums. |
-| 7 | Read the new size. If it is still above the lower mark and rows can move, run steps 1 to 6 once more, three rounds at most. Write the log line (section 9). | Rounds already done stay done. |
+| 7 | Read the new size. If it is still above the lower mark, run steps 1 to 6 again for the same stage, eight rounds at most, then the next stage, then the next protected depth (section 3). Write the log line (section 9). | Rounds already done stay done. |
 
 The history file is written and committed before any row leaves `repo.db`. For a moment a row is in both files. The reads (section 6) return it once, so readers never see a duplicate or a gap.
 
-**A half-done move is found** by `pending = 1` or `vacuum_due = 1` on any `history_segment` row. `OpenRepoFile` checks this on every repository folder before it serves anything, and every move checks it at step 0. Finishing means: open that history file read-write (rolling back a hot journal), delete from `repo.db` every row of the five tables whose key that file holds (a primary key probe per row), clear `pending`, then `VACUUM`. Step 5 deletes only the chosen keys. Recovery deletes every key the file holds, because the chosen set died with the crash. Both are right, because a row in a history file is never needed in `repo.db`.
+**A half-done move is found** by `pending = 1` or `vacuum_due = 1` on any `history_segment` row. `OpenRepoFile` checks this on every repository folder before it serves anything, and every move checks it at step 0. Finishing means: open that history file read-write (rolling back a hot journal), delete from `repo.db` every row of the five tables whose key that file holds (a primary key probe per row), clear `pending`, then `VACUUM`. Step 5 and the recovery are the same statement: delete every key the file holds. That is right for both, because a row in a history file is never needed in `repo.db`, and it needs no chosen set, which dies with a crash. The size of one round is estimated from a row's cost (230 bytes a link, 900 a tree, 1,250 a commit) with 20% added, and the next round measures again.
 
 **Why not one transaction over both files.** SQLite can commit two attached files atomically in rollback-journal mode, through a super-journal. It is not used. The module's rule is that no transaction spans two files ([objects store](objects-store.md)). A crash would leave a super-journal and two hot journals, and a backup or a git push taken then would carry a pair that is only whole with those journals beside it. The two-step move with a finish on open needs no journal outside one file.
 
@@ -215,13 +215,13 @@ New:
 
 - `history_segment`, with `pending` and `vacuum_due` for the move's finish on open;
 - choosing the rows, the move steps and the finish (`historyfile*.go`);
-- the attachments and views on the manager's connection, the read names, and the callback for other handles.
+- the read helpers and their one read-only connection per history file (`historyfile_read.go`), which the read sites of section 6 call in place of reading the five tables directly.
 
 Not reused:
 
 - The Bloom filter. A lookup finds a key through each file's primary key, so a filter would save one index probe per file and cost a filter rewrite in `repo.db` on every move.
 - The fit check (`objectFootprint`). The copy is one bulk `INSERT ... SELECT`, and SQLite's own `max_page_count` refusal decides that a file is full.
-- `QueryAll`. Its separate connection would mean rewriting the 40 reads away from the manager's connection.
+- `QueryAll`. It merges rows of one kind in batches of 10 attached files. The history reads need single keys and ancestry walks, so each file has its own connection and nothing is attached.
 
 If G143 later stores trees and commits as objects in the objects files, stage 2 and 3 shrink to the index rows G143 keeps in `repo.db`. The move does not change.
 
@@ -248,14 +248,14 @@ The local scripts in `projects/hub-steward-deployment/local/scripts` need the sa
 
 ## 9. What the operator sees, and the last resort
 
-The operator's log (`slog`) may name the mechanism (D-35):
+The operator's log may name the mechanism (D-35). The lines begin with `[history-move]`:
 
 | Level | When | Fields |
 |-------|------|--------|
-| Info | a move finished: "repository index rows moved to a history file" | repository id, folder, history file number, rows moved per table, `repo.db` bytes before and after, protected depth, duration |
-| Warn | `repo.db` is still above 30 MB after a move, or the protected depth fell below 50 | the same |
-| Warn | a half-done move was finished on open | repository id, folder, history file number |
-| Error | a move failed, or the 9th history file was sealed | the cause with its path |
+| info | a move finished: "repository index rows moved to a history file" | folder, rows moved per table, `repo.db` bytes before and after, protected depth, duration |
+| warn | the same line, when `repo.db` is still at or above 30 MB after the move, or the protected depth fell below 50 | the same |
+| warn | a half-done move was finished on open | folder, history file number |
+| error | a move failed | the cause with its path |
 
 The catalog entry's `SizeBytes` stays the folder's total (`repositoryFolderBytes`): `repo.db`, history files and objects files. A move changes it only by what `VACUUM` returns.
 
@@ -267,15 +267,22 @@ var ErrRepositoryFull = errors.New("this repository cannot take new changes righ
 
 The push's rejected-ref status (`pushFailureMessage`) uses the same text. The cause goes to the operator's log at error level through `hiddenStorageFailure`. The tests of G133 that expect the old text change with it.
 
-## 10. Open points
+## 10. Decided points and what stays open
 
-1. **Past 10 history files.** Closed by the owner (Q-63): there is no limit. Moves never stop at 10 files. Reads open each history file on its own connection (section 6), so any number of files is read the same way.
-2. **Link rows could be deleted rather than moved.** Every tree whose links move has its entries, and the graph reads only heads. Deleting saves history space and the copy step for stage 1. The issue says move, so this page moves them. Proposed: keep the move unless the owner prefers deleting.
-3. **Blob rows stay.** About 500 bytes per tool write. After G143 they are about a tenth of the growth. Proposed: leave them to G143 or a later issue.
-4. **The move is synchronous** inside the write lock: one write in about 140 waits about 0.6 s more. Proposed: synchronous, because a move in the background needs its own lock and its own crash rules.
-5. **The catalog shows the folder total only.** A separate `repo.db` size on the catalog entry would change its JSON document, which refuses unknown fields. Proposed: the log line is enough.
-6. **Backup scripts in other repositories.** `projects/hub-steward-deployment` and `mwanachama-deployment` need the changes of section 8 in the same release.
+Decided by the owner on 2026-11-30:
+
+1. **Past 10 history files** (Q-63): there is no limit. Moves never stop at 10 files. Reads open each history file on its own connection (section 6), so any number of files is read the same way.
+2. **Old link rows** (Q-62): they move like the other rows. They are not deleted.
+3. **The move runs inside the write** that crosses 30 MB (Q-64), so one write in about 140 waits about 0.6 s more while Q-53 holds.
+
+Taken as proposed:
+
+4. **Blob rows stay** in `repo.db`, about 500 bytes per tool write. After G143 they are about a tenth of the growth. They are left to G143 or a later issue.
+5. **The catalog shows the folder total only.** The `repo.db` size goes in the log line, because a separate size on the catalog entry would change its JSON document, which refuses unknown fields.
+6. **Backup scripts in other repositories.** `projects/hub-steward-deployment` and `mwanachama-deployment` change in the same release as section 8 (TD-7271).
+
+Not covered by a test: the second try of a write after a full refusal (section 9). Making room before the write means no test reaches it.
 
 ## Files the build touches
 
-`historyfile.go`, `historyfile_move.go`, `historyfile_read.go` (new); `repofile_cap.go` (constants, move after a full write); `repofile.go` (finish on open, attach, callback); `store.go` (read names); the read calls listed in section 6; `errors.go` (`ErrRepositoryFull` text); `git_smarthttp_file_record.go`; `repofile_backup_folder.go`; `git.operations.json` (507 stays).
+`historyfile.go`, `historyfile_move.go`, `historyfile_read.go` (new); `repofile_cap.go` (constants); `repofile.go` (history handle, finish on open); `queries.go` (the edge shapes split so history files reuse them); the read sites of section 6; the write paths of tool writes, merge, rebase and push (the move); `errors.go` (`ErrRepositoryFull` text); `repofile_backup_folder.go`; `git.operations.json` (507 stays).
