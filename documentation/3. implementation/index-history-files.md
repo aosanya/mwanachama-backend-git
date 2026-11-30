@@ -29,7 +29,7 @@ Bytes per table, from `dbstat` (sqlite3 3.43), table and its indexes together. T
 | everything else (branches, tags, merge requests, keywords, jobs, settings, one page per empty table and index) | 491,520 | 491,520 | 491,520 |
 | **Total** | **255,528,960** | **991,232** | **1,441,792** |
 
-The "folder layout" columns are a copy with the blob `data` and `content` columns emptied and then `VACUUM`ed. That is what `repo.db` holds once G139 converts the file: the 254 MB of file bytes (127.7 MB of base64 in `data`, 126.5 MB in `content`) go to the objects files. The largest repository has 12 commits and the second 66, so both are far from the cap today.
+The "folder layout" columns are a copy with the blob `data` and `content` columns emptied and then `VACUUM`ed. That is what `repo.db` holds once G139 has converted the file: the 254 MB of file bytes (127.7 MB of base64 in `data`, 126.5 MB in `content`) go to the objects files. The largest repository has 12 commits and the second 66, so both are far from the cap today.
 
 Cost of one row on the pages, measured:
 

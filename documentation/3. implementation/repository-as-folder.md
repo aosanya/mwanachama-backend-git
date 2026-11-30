@@ -39,9 +39,9 @@ It replaces two decisions of [One SQLite file per repository](../2.%20design/per
 
 `RepositoryCatalogEntry.StoreName()` is `FolderName` when set, else `FileName`. It is the one name the rest of the module passes around.
 
-## Both layouts together, until G139
+## Both layouts together
 
-Existing single-file repositories keep opening: they are listed, their branches and repository row are read, and they are deleted. G139 converts them later; nothing here moves or rewrites one. Whether a single-file repository can store or read file bytes is decided by G136 (the objects store behind `RepoFile`), not by this issue.
+A single-file repository is still listed, its branches and repository row are read, and it can be deleted, but it cannot store or read file bytes (`ErrRepositoryMustBeConverted`, G136). It must be converted with `ConvertRepositoryFile` or `cmd/repoconvert` (G139, [repository conversion](repository-conversion.md)); the hub's own repositories were converted on 2026-11-30. Nothing here moves or rewrites one.
 
 | Where | Single file (`x.db`) | Folder (`<id>`) |
 |-------|----------------------|-----------------|
@@ -73,7 +73,7 @@ The cache key is the path of `repo.db` (or of the single file), so the limit cou
 
 ## Not done here
 
-- Converting a single-file repository: G139.
+- Converting a single-file repository: done by G139, see [repository conversion](repository-conversion.md).
 - Backup and restore of a folder: G138, see [backup of repository folders](repository-folder-backup.md).
 - The objects store behind `RepoFile`: G136.
 

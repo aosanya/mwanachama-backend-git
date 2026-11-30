@@ -95,7 +95,7 @@ The other objects store errors follow the same rule since G148: see [what a call
 ## Open points
 
 - **Pushes into a shared Postgres database.** Indexing a push fails when it creates a tree row: the row's empty `entries` value is not valid JSON for Postgres. The push is accepted, but its branch and files do not reach the database, so no search finds them. `upsertBlobIdempotent` also saves a pushed blob row without `content`, so only the name of such a file would be searched. Neither is changed here.
-- **Older sealed files.** A sealed objects file written before G144 has no `object_fts`, and a search that attaches it fails. Phase 6 (G139) converts repositories and rewrites them. Each such repository needs that rewrite, or an index built once into a copy of the file.
+- **Older sealed files.** A sealed objects file written before G144 has no `object_fts`, and a search that attaches it fails. Conversion (G139) writes new objects files for single-file repositories and does not rewrite such a folder. Each such repository needs a rewrite, or an index built once into a copy of the file.
 
 ## Tests
 

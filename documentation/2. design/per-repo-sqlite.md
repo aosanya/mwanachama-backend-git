@@ -1,4 +1,6 @@
-# One SQLite file per repository
+# One SQLite file per repository (replaced by the folder layout)
+
+Since v0.2.0 a repository is a folder, not one file: see [A repository is a folder](../3.%20implementation/repository-as-folder.md). This page keeps the history of the first decision.
 
 Decided in a question-and-answer session on 2026-11-13, for activating git in
 the SWE hub (`projects/hub-steward-swe`). Status is below.
@@ -129,7 +131,7 @@ someone else. This is the model Fossil uses.
 
 | # | Decision |
 |---|----------|
-| 1 | Each repository is stored in its own SQLite file, in one folder per agency. |
+| 1 | Each repository is stored in its own SQLite file, in one folder per agency. Replaced in v0.2.0: each repository is its own folder of SQLite files ([A repository is a folder](../3.%20implementation/repository-as-folder.md)). |
 | 2 | Repositories are queried with SQLite through the Go module. Postgres is not in the git path, so `sqlite_fdw` and a Postgres-protocol service are not needed. |
 | 3 | One server process owns all the files of an agency. |
 | 4 | Concurrent writers each work on their own branch and merge into the default branch. A merge combines the changes when it can, and returns `ErrMergeConcurrencyConflict` only when the default head moved between reading and writing (outside the module's lock). Branches, merge requests and the ref lock already exist. |
@@ -159,9 +161,10 @@ How a merge keeps both sides, which decision 4 relies on: [How a merge works](me
   (30 agents) commits plus merges per second without `-race` on the test
   machine, and no `SQLITE_BUSY` at 30 agents.
 - **A 40 MB file and a 32 MiB file.** The database file stops at 40,000,000
-  bytes and a file stops at 32 MiB (decision 6). Until the objects files of
-  phase 3 exist a file's bytes are stored twice, so a repository holds roughly
-  14 MiB of file bytes in one file. One very large file still holds that
+  bytes and a file stops at 32 MiB (decision 6). In the single-file layout a
+  file's bytes were stored twice, so a repository held roughly 14 MiB of file
+  bytes. Since v0.2.0 file bytes go to objects files beside `repo.db`, each
+  under 40,000,000 bytes, so a repository is not held to one file's size. One very large file still holds that
   repository's writer while it commits.
 - **Two-step delete.** Removing a repository means removing the file and its
   catalog entry. `RepositoryFolder.Delete` does both in one call (G61). The

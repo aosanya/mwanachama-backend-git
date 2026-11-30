@@ -7,7 +7,7 @@ Hub issue G136, phase 3 of the 40 MB split ([design](../2.%20design/repository-f
 | Repository | Where bytes live |
 |------------|------------------|
 | A `RepoFile` opened on a file named `repo.db` (a repository folder, contract with G137) | The objects files in the directory of `repo.db`. `OpenRepoFile` opens an `ObjectStore` on `filepath.Dir(path)` and `Close` closes it. |
-| A `RepoFile` on any other file name (the old single-file layout, converted later by G139) | Nowhere. Any call that must store or read file bytes answers `ErrRepositoryMustBeConverted`, whose text is "the repository could not be read" and names no file, folder or conversion (D-35); it is in no route's error table, so a route answers "internal error". Calls that need no bytes (log, branches, tags, merge requests, keywords) work. No objects file is created beside such a file. |
+| A `RepoFile` on any other file name (the old single-file layout, to be converted with `ConvertRepositoryFile`, G139) | Nowhere. Any call that must store or read file bytes answers `ErrRepositoryMustBeConverted`, whose text is "the repository could not be read" and names no file, folder or conversion (D-35); it is in no route's error table, so a route answers "internal error". Calls that need no bytes (log, branches, tags, merge requests, keywords) work. No objects file is created beside such a file. |
 | The shared-database manager (`NewGitManager` with no `RepoFile`) | The blob row, as before. It has no objects store and is untouched. |
 
 ## The columns stay

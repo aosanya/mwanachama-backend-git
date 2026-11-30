@@ -7,7 +7,7 @@ Hub issue G142, phase 9 of the 40 MB split ([design](../2.%20design/repository-f
 | Repository | Trees and commits | Reads |
 |------------|-------------------|-------|
 | A `RepoFile` on `repo.db` (a repository folder) | Stored as entries and fields, as on this page | Walk trees |
-| A `RepoFile` on any other file name (old single-file layout, until G139) | Written as before: one tree row per path with raw bytes | Walk trees, since its rows carry raw bytes. Reading file bytes still answers `ErrRepositoryMustBeConverted` (G136) |
+| A `RepoFile` on any other file name (old single-file layout, not yet converted by G139) | Written as before: one tree row per path with raw bytes | Walk trees, since its rows carry raw bytes. Reading file bytes still answers `ErrRepositoryMustBeConverted` (G136) |
 | The shared-database manager (`NewGitManager` with no `RepoFile`) | Unchanged | Unchanged: the recursive query `BlobsAtCommit` |
 
 `treesAsEntries()` (the bytes live in the objects store) chooses how trees and commits are written. `readsByWalking()` (any `RepoFile`) chooses how they are read. The blueprint is unchanged. The shared-database manager still needs `tree_blob`, `tree_subtree`, `data` and the tree row's `path`.
@@ -296,7 +296,7 @@ ORDER BY path;
 
 `TestSQLQuery_*` runs both on a repository with files 1, 4 and 9 folders deep, written by tool and by push, and compares each answer with `ListDirectory`, walked down folder by folder, and with `git ls-tree` and `git ls-tree -r` in a real clone, name, mode and SHA. A path through a file or a missing folder lists nothing in SQL and is `ErrFileNotFound` in `ListDirectory`. A fill past the move mark is checked in `TestSQLQuery_BothQueriesStillAgreeAfterOldTreesMovePastTheMoveMark`: it fills `repo.db` with rows the move cannot take, so every older tree leaves `repo.db` while the head's trees stay.
 
-## Rows written by G136, until G139 converts them
+## Rows written by G136, before G142
 
 A repository folder written before G142 has one tree row per path, holding raw bytes, entries in the old spellings and a path. It also has a `tree_blob` link for every file of every tool-written commit, and a commit row with raw bytes for each commit.
 

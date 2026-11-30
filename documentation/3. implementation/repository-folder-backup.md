@@ -17,7 +17,7 @@ Hub issue G138, phase 5 of the 40 MB split ([design](../2.%20design/repository-f
 
 | Entry | What happens |
 |-------|--------------|
-| A regular file ending in `.db` | A single-file repository (until G139). Copied with `VACUUM INTO`, listed in the status under its name. |
+| A regular file ending in `.db` | A single-file repository not yet converted (G139). Copied with `VACUUM INTO`, listed in the status under its name. |
 | A subfolder holding `repo.db` | A repository folder. Copied as below. |
 | A subfolder holding `objects-NNNN.db` files and no `repo.db` | The run fails, naming the folder and how many database files were left. Nothing in it is copied. |
 | A subfolder with neither (`lost+found`, a stray folder) | Skipped. |
@@ -52,7 +52,7 @@ Restoring a repository is putting back its whole folder. Stop the process that o
 ## Not done here
 
 - Nothing prunes a folder deleted from the repository folder; its last copy stays on the backup volume.
-- Converting single-file repositories: G139.
+- Converting single-file repositories: done by G139, see [repository conversion](repository-conversion.md).
 - `cmd/repobackup` is unchanged: it prints the status JSON the walk returns.
 
 ## Tests

@@ -1,9 +1,9 @@
 # Routing layer
 
 Hub issue G79, owner decision 2026-11-16. The code that sends each repository
-request to its own SQLite file lives in this module, so both APIs wire it and
-neither copies it. `RoutedGitManager` is a `GitManager` over a folder of
-repository files and a `RepositoryCatalog`.
+request to its own repository folder lives in this module, so both APIs wire it
+and neither copies it. `RoutedGitManager` is a `GitManager` over a folder of
+repositories and a `RepositoryCatalog`.
 
 ## Where it came from
 
@@ -34,7 +34,7 @@ NewRoutedGitManager(folder string, maxOpen int, s *spec.Spec, catalog Repository
 
 | Part | Is |
 |------|----|
-| `folder` | The agency's folder: one folder per repository, plus single-file `.db` repositories until G139 |
+| `folder` | The agency's folder: one folder per repository, plus any single-file `.db` repository not yet converted (G139) |
 | `maxOpen` | Files kept open at once (`RepoFiles`); at least 1 |
 | `s` | The git spec each file is provisioned from |
 | `catalog` | Where the entries live |
