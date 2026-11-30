@@ -9,8 +9,6 @@ import (
 	"github.com/aosanya/mwanachama-backend-git/models"
 )
 
-const chainRowsMax = 1000000
-
 type rowLookup struct {
 	table      string
 	keyCol     string
@@ -197,32 +195,74 @@ func (m *gitManager) commitParentIDs(ctx context.Context, commitID string) ([]st
 }
 
 func (m *gitManager) commitChainIDs(ctx context.Context, startCommitID string, limit int) ([]string, error) {
+	history, err := m.ancestryOf(ctx, startCommitID)
+	if err != nil {
+		return nil, err
+	}
+	commits, err := m.datedCommitsByID(ctx, history.ids)
+	if err != nil {
+		return nil, err
+	}
+	return gitLogOrder(startCommitID, limit, commits, history.parentsOf), nil
+}
+
+func (m *gitManager) ancestorIDsByDepth(ctx context.Context, startCommitID string) ([]string, error) {
 	dbs, err := m.historyDBs(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(dbs) == 0 {
-		return CommitChainIDs(m.db.WithContext(ctx), m.tables, startCommitID, limit)
+		return CommitChainIDs(m.db.WithContext(ctx), m.tables, startCommitID, 0)
 	}
-	var ids []string
-	level := []string{startCommitID}
-	for len(level) > 0 && len(ids) < chainRowsMax {
-		ids = append(ids, level...)
-		if limit > 0 && len(ids) >= limit {
-			return ids[:limit], nil
+	history, err := m.walkedAncestry(ctx, startCommitID)
+	return history.ids, err
+}
+
+type ancestry struct {
+	ids       []string
+	parentsOf map[string][]string
+}
+
+func (m *gitManager) ancestryOf(ctx context.Context, startCommitID string) (ancestry, error) {
+	dbs, err := m.historyDBs(ctx)
+	if err != nil {
+		return ancestry{}, err
+	}
+	if len(dbs) > 0 {
+		return m.walkedAncestry(ctx, startCommitID)
+	}
+	links, err := ancestorParentLinks(m.db.WithContext(ctx), m.tables, startCommitID)
+	if err != nil {
+		return ancestry{}, err
+	}
+	found := ancestry{ids: []string{startCommitID}, parentsOf: map[string][]string{}}
+	seen := map[string]bool{startCommitID: true}
+	for _, l := range links {
+		found.parentsOf[l.CommitID] = append(found.parentsOf[l.CommitID], l.ParentID)
+		if !seen[l.ParentID] {
+			seen[l.ParentID] = true
+			found.ids = append(found.ids, l.ParentID)
 		}
+	}
+	return found, nil
+}
+
+func (m *gitManager) walkedAncestry(ctx context.Context, startCommitID string) (ancestry, error) {
+	found := ancestry{parentsOf: map[string][]string{}}
+	seen := map[string]bool{startCommitID: true}
+	level := []string{startCommitID}
+	for len(level) > 0 {
+		found.ids = append(found.ids, level...)
 		links, err := m.parentLinksOf(ctx, level)
 		if err != nil {
-			return nil, err
+			return ancestry{}, err
 		}
-		parentsOf := map[string][]string{}
 		for _, l := range links {
-			parentsOf[l.CommitID] = append(parentsOf[l.CommitID], l.ParentID)
+			found.parentsOf[l.CommitID] = append(found.parentsOf[l.CommitID], l.ParentID)
 		}
-		seen := map[string]bool{}
 		var next []string
 		for _, id := range level {
-			for _, parent := range parentsOf[id] {
+			for _, parent := range found.parentsOf[id] {
 				if !seen[parent] {
 					seen[parent] = true
 					next = append(next, parent)
@@ -231,7 +271,20 @@ func (m *gitManager) commitChainIDs(ctx context.Context, startCommitID string, l
 		}
 		level = next
 	}
-	return ids, nil
+	return found, nil
+}
+
+func (m *gitManager) datedCommitsByID(ctx context.Context, ids []string) (map[string]datedCommit, error) {
+	columns := []string{"id", "sha", "committed_at", "author_at"}
+	rows, err := lookupRows(ctx, m, rowLookup{table: m.tables.Commits, keyCol: "id", selectCols: columns}, ids, commitKey)
+	if err != nil {
+		return nil, err
+	}
+	commits := make(map[string]datedCommit, len(rows))
+	for _, r := range rows {
+		commits[r.ID] = datedCommitOf(r)
+	}
+	return commits, nil
 }
 
 func (m *gitManager) blobsAtCommit(ctx context.Context, commitID string) ([]models.Blob, error) {

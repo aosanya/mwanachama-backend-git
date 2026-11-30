@@ -147,6 +147,29 @@ A file is matched to its blob row by SHA and path. Rows are fetched in batches o
 
 `loadTree` checks every tree it reads. Forged entries or forged raw bytes answer `ErrContentTampered` on a read, and are not served to a clone.
 
+## Log lists each commit once, in git's order (G152, TD-7302)
+
+`Log` lists every commit a branch head reaches once, in the order `git log` gives on a clone. This holds for a repository folder, with or without history files, and for the shared-database manager. Before, a commit reached by paths of different lengths was listed once for each length (458 entries for 66 commits on one real branch).
+
+The walk is git's default one (`gitLogOrder`, `commitorder.go`):
+
+1. The head waits alone.
+2. The waiting commit with the newest committer time is taken and listed. Times are compared to the second, whatever their time zone. Among equal times, the one that has waited longest goes first.
+3. Its parents that have never waited start waiting, in parent order.
+
+So a parent with a later time than its child is not moved above the child, as in git. A commit stored in two rows (one SHA) is listed once, and the parents of both rows are walked. A parent with no stored row is left out. The limit counts listed commits, so it applies after repeats are removed.
+
+| Step | Where the repository has no history file | Where it has history files |
+|------|------------------------------------------|----------------------------|
+| The parent links of every ancestor (`ancestryOf`) | One recursive query, each commit once (`ancestorParentLinks`) | Level by level through `parentLinksOf`, each commit once (`walkedAncestry`) |
+| Times and SHAs (`datedCommitsByID`) | `lookupRows` in batches | `lookupRows`, which also reads the history files |
+
+The merge base does not use this order. `ancestorIDsByDepth` gives it the ancestors nearest first, as before.
+
+With a path, the limit is still applied first and the path filter second, so `Log` with both can list fewer commits than `git log -n` on the same path.
+
+`log_order_test.go` pushes a history with uneven merges, equal times, a parent newer than its child, another time zone and a merge of three branches, and compares `Log` with `git log` on a clone, with every limit, on both storage shapes and after rows have moved to a history file.
+
 ## Diff and Log by path compare trees (G143, TD-7006)
 
 `treecompare.go` holds the comparison. A `treeReader` is made per call and keeps every tree and every commit root it has loaded, so one call opens a tree SHA at most once. Trees are opened through `loadTree`, which goes through `treesBySHA` and so also finds rows moved into history files. Roots go through `rootTreeOf`, which uses `commitsByID` and `treesByID`.

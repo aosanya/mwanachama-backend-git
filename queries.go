@@ -100,6 +100,24 @@ SELECT id FROM c ORDER BY depth`, t.CommitParents)
 	return ids, nil
 }
 
+func ancestorParentLinks(db *gorm.DB, t tableSet, startCommitID string) ([]models.CommitParent, error) {
+	q := fmt.Sprintf(`
+WITH RECURSIVE c(id) AS (
+    SELECT ? AS id
+  UNION
+    SELECT cp.parent_id
+    FROM %[1]s cp
+    JOIN c ON cp.commit_id = c.id
+)
+SELECT cp.commit_id, cp.parent_id, cp.parent_index
+FROM %[1]s cp
+JOIN c ON cp.commit_id = c.id
+ORDER BY cp.commit_id, cp.parent_index`, t.CommitParents)
+	var links []models.CommitParent
+	err := db.Raw(q, startCommitID).Scan(&links).Error
+	return links, err
+}
+
 func ResolveNodeType(db *gorm.DB, t tableSet, id string) (typeID string, found bool, err error) {
 	checks := []struct{ typeID, table string }{
 		{"Repository", t.Repositories},

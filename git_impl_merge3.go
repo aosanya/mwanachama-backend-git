@@ -51,7 +51,7 @@ func mergeTrees(base, ours, theirs mergeTree) (merged mergeTree, overlapping []s
 }
 
 func (m *gitManager) mergeBase(ctx context.Context, commitA, commitB string) (string, error) {
-	chainA, err := m.commitChainIDs(ctx, commitA, 0)
+	chainA, err := m.ancestorIDsByDepth(ctx, commitA)
 	if err != nil {
 		return "", err
 	}
@@ -59,7 +59,7 @@ func (m *gitManager) mergeBase(ctx context.Context, commitA, commitB string) (st
 	for _, id := range chainA {
 		ancestorsOfA[id] = struct{}{}
 	}
-	chainB, err := m.commitChainIDs(ctx, commitB, 0)
+	chainB, err := m.ancestorIDsByDepth(ctx, commitB)
 	if err != nil {
 		return "", err
 	}
