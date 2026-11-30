@@ -396,7 +396,11 @@ func (m *gitManager) ReadFile(ctx context.Context, branchID, path string) (model
 	if branch.HeadCommitID == "" {
 		return models.Blob{}, ErrFileNotFound
 	}
-	blob, err := m.findBlobAtCommit(ctx, branch.HeadCommitID, path)
+	return m.readFileAtCommit(ctx, branch, branch.HeadCommitID, path)
+}
+
+func (m *gitManager) readFileAtCommit(ctx context.Context, branch models.Branch, commitID, path string) (models.Blob, error) {
+	blob, err := m.findBlobAtCommit(ctx, commitID, path)
 	if err != nil {
 		return models.Blob{}, fmt.Errorf("ReadFile: %w", err)
 	}

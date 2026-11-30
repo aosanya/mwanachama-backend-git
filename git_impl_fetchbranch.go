@@ -209,13 +209,19 @@ type fetchedBranch struct {
 func (m *gitManager) storeFetchedBranch(ctx context.Context, fetched fetchedBranch) (models.Commit, error) {
 	var head models.Commit
 	m.moveWhenOverUnderLock(ctx)
-	err := m.retryAfterMove(ctx, func() error {
-		return m.inWriteTransaction(ctx, func(scoped *gitManager) error {
-			var err error
-			head, err = scoped.writeFetchedRows(ctx, fetched)
-			return err
+	var err error
+	for attempt := 0; attempt < writeAttemptsMax; attempt++ {
+		err = m.retryAfterMove(ctx, func() error {
+			return m.inWriteTransaction(ctx, func(scoped *gitManager) error {
+				var err error
+				head, err = scoped.writeFetchedRows(ctx, fetched)
+				return err
+			})
 		})
-	})
+		if !errors.Is(err, ErrMergeConcurrencyConflict) {
+			break
+		}
+	}
 	return head, err
 }
 
@@ -251,7 +257,8 @@ func (m *gitManager) writeFetchedRows(ctx context.Context, fetched fetchedBranch
 			return none, fmt.Errorf("set tip commit tree: %w", err)
 		}
 	}
-	if _, err := m.withoutCatalog().advanceBranchHead(ctx, fetched.branchID, head.ID, ""); err != nil {
+	head, err = m.joinSavesToFetchedHead(ctx, fetched.branchID, head)
+	if err != nil {
 		return none, fmt.Errorf("advance branch head: %w", err)
 	}
 	if err := m.updateBranchFetchStatus(ctx, fetched.branchID, branchStatusFetched, ""); err != nil {

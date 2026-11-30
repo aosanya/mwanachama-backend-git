@@ -33,7 +33,7 @@ A beaten attempt leaves its blob, tree, commit and parent rows behind. No branch
 | Rebase | `git_impl_rebase.go` | The branch head it read, which is never empty; a conflict is returned |
 | Push into a repository folder | `git_impl_push.go` | The pushed old SHA, inside the record transaction; a conflict refuses the push |
 | Push into the shared database (`IndexPushedBranch`) | `git_impl_push.go`, `git_smarthttp_record.go` | The pushed old SHA, twice: before the push is accepted and again in the head move; a conflict refuses the push |
-| Branch fetch (`runFetchBranch`) | `git_impl_fetchbranch.go` | Nothing |
+| Branch fetch (`runFetchBranch`) | `git_impl_fetchbranch.go`, `git_impl_fetchjoin.go` | The head it reads inside its transaction, empty or not; saves made meanwhile are made again on the fetched tip |
 
 ## A push into the shared database
 
@@ -50,18 +50,28 @@ The client reads: "this branch was changed since you last fetched it and your pu
 
 A repository folder does not have this fault.
 
-## Still open
+## A branch fetch
 
-Reproduced with a test under G150 and not changed there.
+Hub issue ISS-283. A branch that has no head yet is fetched in the background, and a file saved with the tools meanwhile makes a first commit holding only that file. The fetch used to move the head to the fetched tip without comparing it, so the saved commit left the branch although the saver was told it worked.
 
-| Case | What is lost | What a fix has to settle |
-|------|--------------|--------------------------|
-| A tool write on a branch while its fetch runs | The tool commit leaves the branch | A write on a branch that has no head yet makes a first commit holding only that file. A compare in the fetch would keep it and leave the fetched history off the branch. By reading the code, `FetchBranch` also treats any branch with a head as already fetched. |
+The hub product owner chose to accept the save and join it to the fetched history when the fetch ends (Q-71), not to refuse it. In the transaction that stores the fetched rows, `joinSavesToFetchedHead` (`git_impl_fetchjoin.go`):
+
+1. reads the branch head and takes every commit on it, oldest first, as a save made since the fetch began (the branch had no head when the fetch started, so all of them are saves);
+2. moves the head from that head to the fetched tip, with the compare of `moveBranchHeadFrom`;
+3. makes each save again on top of the tip, one commit per save, through `writeOntoLatestHead`, with the saved content, message and author. A first commit is made again as the files it holds. A path changed by the fetch and by a save holds the content of the save, as for two tool writes, and the fetched content stays in the history. A delete whose file is not there is skipped.
+
+The whole step is one transaction with the fetched rows, so a failure leaves the branch on the head it had. A head that moves between the read and the compare is a conflict, and the fetch stores its rows again, up to `writeAttemptsMax` times. The commits made again have new SHAs. The commits the saver was told about are no longer on the branch, and their messages, authors and content are. No file-written event is published for a commit made again.
 
 The other order is covered: a fetch that lands while a write is being built is a conflict for the write, which is made again on the fetched head.
 
+## Still open
+
+| Case | What is lost | What a fix has to settle |
+|------|--------------|--------------------------|
+| A file saved on a branch before its fetch is requested | The fetched history never arrives | `FetchBranch` treats any branch with a head as already fetched and answers a completed job without fetching. |
+
 ## Tests
 
-`repofile_head_race_test.go` holds a head move back, with a GORM callback, while another writer finishes: a real `git push` against a write, a delete and the first write of a branch; a second handle against a write, a delete and a merge into a default branch with no head; every attempt beaten, with the answer of the write route; and a branch fetch against a write. `git_impl_delete_edges_test.go` refuses every head move and asserts a refused delete keeps the tags and references of the file, on the shared database manager and on a repository folder. `git_smarthttp_head_race_test.go` does the push case on the shared database manager. `git_smarthttp_shared_head_race_test.go` does the two shared-database cases of ISS-283: a push held back while a tool writes, and a push after a tool wrote; each accepts a refusal but not a lost tool commit. `git_smarthttp_shared_refusal_test.go` holds the wording, the unchanged advertised refs, a push of the same work to a new branch, and a push of one refused and one new branch.
+`repofile_head_race_test.go` holds a head move back, with a GORM callback, while another writer finishes: a real `git push` against a write, a delete and the first write of a branch; a second handle against a write, a delete and a merge into a default branch with no head; every attempt beaten, with the answer of the write route; and a branch fetch against a write. `git_impl_fetchbranch_saves_test.go` holds the other order: files saved while a fetch of the same branch runs, one save, several saves with a delete, and a save of a path the fetch also brings. `git_impl_delete_edges_test.go` refuses every head move and asserts a refused delete keeps the tags and references of the file, on the shared database manager and on a repository folder. `git_smarthttp_head_race_test.go` does the push case on the shared database manager. `git_smarthttp_shared_head_race_test.go` does the two shared-database cases of ISS-283: a push held back while a tool writes, and a push after a tool wrote; each accepts a refusal but not a lost tool commit. `git_smarthttp_shared_refusal_test.go` holds the wording, the unchanged advertised refs, a push of the same work to a new branch, and a push of one refused and one new branch.
 
-Run: `go test -run 'HeadRace|AToolWriteThatMeetsAPush|SharedPush_A' .`
+Run: `go test -run 'HeadRace|AToolWriteThatMeetsAPush|SharedPush_A|WhileABranchIsFetched' .`
