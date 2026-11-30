@@ -103,7 +103,7 @@ func (m *gitManager) indexPushedObjects(ctx context.Context, repo *gogit.Reposit
 	if rootTreeID != "" && headCommitRow.TreeID == "" {
 		if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", headCommitRow.ID).
 			Update("tree_id", rootTreeID).Error; err != nil {
-			log.Printf("[push-index] repo=%q ref=%q: WARNING set commit.tree_id: %v", repoName, branchRef, err)
+			return indexedPush{}, fmt.Errorf("IndexPushedBranch %s/%s: set commit tree: %w", repoName, branchRef, err)
 		}
 	}
 	return indexedPush{head: headCommitRow, newCommits: newCount}, nil
@@ -418,7 +418,7 @@ func (m *gitManager) linkTreeEntries(ctx context.Context, repo *gogit.Repository
 				if err := m.db.WithContext(ctx).Table(m.tables.TreeBlobs).
 					Clauses(clause.OnConflict{DoNothing: true}).
 					Create(&models.TreeBlob{TreeID: treeID, BlobID: blobID}).Error; err != nil {
-					log.Printf("[push-index] link tree_blobs path=%q: %v (non-fatal)", entryPath, err)
+					return fmt.Errorf("link file path=%q: %w", entryPath, err)
 				}
 			}
 			continue
@@ -435,7 +435,7 @@ func (m *gitManager) linkTreeEntries(ctx context.Context, repo *gogit.Repository
 		if err := m.db.WithContext(ctx).Table(m.tables.TreeSubtrees).
 			Clauses(clause.OnConflict{DoNothing: true}).
 			Create(&models.TreeSubtree{TreeID: treeID, SubtreeID: subTreeID}).Error; err != nil {
-			log.Printf("[push-index] link tree_subtrees path=%q: %v (non-fatal)", entryPath, err)
+			return fmt.Errorf("link folder path=%q: %w", entryPath, err)
 		}
 	}
 	return nil

@@ -211,6 +211,14 @@ func (h *smartHTTPHandler) receivePack(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
+	repo, err := h.m.openOrInitBareRepo(r.Context(), repoName)
+	if err != nil {
+		log.Printf("[receive-pack] repo=%q: open: %v", repoName, err)
+		http.Error(w, pushNotRecorded, http.StatusInternalServerError)
+		return
+	}
+	previous := refsBeforePush(repo.Storer, req)
+
 	status, err := sess.ReceivePack(r.Context(), req)
 	if capped.tripped {
 		writeReceiveStatus(w, pushTooLargeStatus(limit, req))
@@ -222,16 +230,13 @@ func (h *smartHTTPHandler) receivePack(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
-	for _, cmd := range req.Commands {
-		if cmd == nil || cmd.New.IsZero() {
-			continue
-		}
-		if idxErr := h.m.IndexPushedBranch(context.Background(), repoName, cmd.Name.String(), cmd.Old.String(), cmd.New.String()); idxErr != nil {
-			log.Printf("[receive-pack] repo=%q ref=%s: IndexPushedBranch failed (push already accepted; ref updated, index did not catch up): %v",
-				repoName, cmd.Name, idxErr)
-		}
-	}
+	failed := h.recordPushedRefs(repoName, repo.Storer, req, previous)
 	h.settleHEAD(r.Context(), repoName)
+	if status == nil && len(failed) > 0 {
+		http.Error(w, pushNotRecorded, http.StatusInternalServerError)
+		return
+	}
+	rejectUnrecorded(status, failed)
 
 	setNoCacheHeaders(w)
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")

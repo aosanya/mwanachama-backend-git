@@ -4,7 +4,7 @@ type Tree struct {
 	ID         string   `json:"id"`
 	SHA        string   `json:"sha"`
 	Path       string   `json:"path,omitempty"`
-	Entries    string   `json:"-"`
+	Entries    string   `json:"-" gorm:"serializer:null_when_empty"`
 	Data       string   `json:"-"`
 	Size       int64    `json:"-"`
 	CreatedAt  string   `json:"created_at"`
