@@ -158,8 +158,6 @@ func (m *gitManager) GetRepositoryByName(ctx context.Context, repoName string) (
 	return row, nil
 }
 
-// DeleteRepo soft-deletes the specified repository row and all owned sub-rows.
-// Returns [ErrRepoNotInitialised] if no repository with that ID exists.
 func (m *gitManager) DeleteRepo(ctx context.Context, repoID string) error {
 	repo, err := m.GetRepository(ctx, repoID)
 	if err != nil {
@@ -186,6 +184,9 @@ func (m *gitManager) DeleteRepo(ctx context.Context, repoID string) error {
 	}
 	if err := m.removeFromCatalog(ctx, repo.ID); err != nil {
 		return fmt.Errorf("DeleteRepo: remove from catalog: %w", err)
+	}
+	if err := m.forgetUnrecordedClosuresOf(ctx, repo.ID); err != nil {
+		return fmt.Errorf("DeleteRepo: forget job notes: %w", err)
 	}
 	return nil
 }
