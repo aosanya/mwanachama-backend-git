@@ -26,9 +26,8 @@ func (m *gitManager) writeMergeCommit(ctx context.Context, repositoryID string, 
 
 	parentHashes := make([]plumbing.Hash, 0, len(parentIDs))
 	for _, parentID := range parentIDs {
-		var parentRow models.Commit
-		if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-			Where("id = ?", parentID).First(&parentRow).Error; err != nil {
+		parentRow, err := m.commitByID(ctx, parentID)
+		if err != nil {
 			return models.Commit{}, fmt.Errorf("merge commit: get parent commit %s: %w", parentID, err)
 		}
 		parentHashes = append(parentHashes, plumbing.NewHash(parentRow.SHA))

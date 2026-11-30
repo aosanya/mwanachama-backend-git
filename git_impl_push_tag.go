@@ -73,8 +73,8 @@ func (m *gitManager) indexPushedTag(ctx context.Context, repoName, tagRef, newSH
 	if _, err := m.walkNewCommits(ctx, repo, commitHash, ""); err != nil {
 		return fmt.Errorf("indexPushedTag %s/%s: index tagged commit: %w", repoName, tagRef, err)
 	}
-	var commitRow models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("sha = ?", commitHash.String()).First(&commitRow).Error; err != nil {
+	commitRow, err := m.commitBySHA(ctx, commitHash.String())
+	if err != nil {
 		return fmt.Errorf("indexPushedTag %s/%s: find commit row for %s: %w", repoName, tagRef, shortSHA(commitHash.String()), err)
 	}
 

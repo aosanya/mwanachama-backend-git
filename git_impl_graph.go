@@ -80,7 +80,7 @@ func (m *gitManager) traverseNeighborhood(ctx context.Context, startID string, d
 	frontier := []string{startID}
 
 	for level := 0; level < depth && len(frontier) > 0 && len(visited) < neighborhoodMaxNodes; level++ {
-		rawEdges, err := NeighborhoodEdges(m.db.WithContext(ctx), m.tables, frontier)
+		rawEdges, err := m.neighborhoodEdges(ctx, frontier)
 		if err != nil {
 			return nil, nil, fmt.Errorf("traverseNeighborhood: level %d: %w", level, err)
 		}
@@ -107,7 +107,7 @@ func (m *gitManager) traverseNeighborhood(ctx context.Context, startID string, d
 }
 
 func (m *gitManager) resolveEntityID(ctx context.Context, branch models.Branch, entityID string) (string, error) {
-	if _, found, err := ResolveNodeType(m.db.WithContext(ctx), m.tables, entityID); err != nil {
+	if _, found, err := m.resolveNodeType(ctx, entityID); err != nil {
 		return "", err
 	} else if found {
 		return entityID, nil
@@ -211,8 +211,8 @@ func (m *gitManager) hydrateNodes(ctx context.Context, ids []string) ([]GraphNod
 		}}
 	}
 
-	var commits []models.Commit
-	if err := db.Table(m.tables.Commits).Where("id IN ? AND NOT deleted", ids).Find(&commits).Error; err != nil {
+	commits, err := m.liveCommitsByID(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	for _, r := range commits {
@@ -222,8 +222,8 @@ func (m *gitManager) hydrateNodes(ctx context.Context, ids []string) ([]GraphNod
 		}}
 	}
 
-	var trees []models.Tree
-	if err := db.Table(m.tables.Trees).Where("id IN ? AND NOT deleted", ids).Find(&trees).Error; err != nil {
+	trees, err := m.liveTreesByID(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	for _, r := range trees {

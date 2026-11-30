@@ -23,7 +23,7 @@ const (
 	historyFillOverBytes   = 30_400_000
 	historyFillUnderBytes  = 29_600_000
 	historyFillBatchRows   = 4000
-	historyLinkRowBytes    = 200
+	historyFillRowBytes    = 200
 	historyFileGlob        = "history-[0-9][0-9][0-9][0-9].db"
 	historySegmentDDL      = `CREATE TABLE IF NOT EXISTS history_segment (
   number INTEGER PRIMARY KEY,
@@ -167,7 +167,7 @@ func (f *historyFixture) fillTo(t *testing.T, target int64) {
 		if size >= target {
 			return
 		}
-		rows := int((target-size)/historyLinkRowBytes) + 1
+		rows := int((target-size)/historyFillRowBytes) + 1
 		if rows > historyFillBatchRows {
 			rows = historyFillBatchRows
 		}

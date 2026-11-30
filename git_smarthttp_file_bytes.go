@@ -7,8 +7,6 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	gogitplumbing "github.com/go-git/go-git/v5/plumbing"
 	gogitobject "github.com/go-git/go-git/v5/plumbing/object"
-
-	"github.com/aosanya/mwanachama-backend-git/models"
 )
 
 type pushedBlobFact struct {
@@ -50,9 +48,7 @@ func (m *gitManager) storePushedBlobBytes(ctx context.Context, repo *gogit.Repos
 }
 
 func (m *gitManager) commitObjectStored(ctx context.Context, hash gogitplumbing.Hash) bool {
-	var rows []models.Commit
-	err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("sha = ?", hash.String()).Find(&rows).Error
+	rows, err := m.commitsBySHA(ctx, hash.String())
 	if err != nil {
 		return false
 	}

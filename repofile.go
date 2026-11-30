@@ -1,6 +1,7 @@
 package mwanachamagit
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
@@ -70,7 +71,20 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "manager", err)
 	}
+	if err := finishHalfDoneMoves(manager); err != nil {
+		closeObjectStore(objects)
+		_ = handle.Close()
+		return nil, openRepoFileFailed(path, "history files", err)
+	}
 	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects, history: history}, nil
+}
+
+func finishHalfDoneMoves(manager GitManager) error {
+	m, ok := manager.(*gitManager)
+	if !ok {
+		return nil
+	}
+	return m.finishHalfDoneMoves(context.Background())
 }
 
 func openHistoryFiles(path string, handle *sql.DB) (*historyFiles, error) {

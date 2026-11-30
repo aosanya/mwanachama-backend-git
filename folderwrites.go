@@ -77,7 +77,7 @@ func (m *gitManager) walkableRootOf(ctx context.Context, commitID string) (strin
 	if !errors.Is(err, errTreeNotStored) {
 		return root, err
 	}
-	blobs, err := BlobsAtCommit(m.db.WithContext(ctx), m.tables, commitID)
+	blobs, err := m.blobsAtCommit(ctx, commitID)
 	if err != nil {
 		return "", fmt.Errorf("files of commit %s: %w", commitID, err)
 	}

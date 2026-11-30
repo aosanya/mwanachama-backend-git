@@ -26,14 +26,34 @@ func (s *lazyStorage) readingThrough(ctx context.Context, m *gitManager) *lazySt
 func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd *packp.Command) error {
 	start := time.Now()
 	repoRow := snap.repo
-	branchRef, oldSHA, newSHA := cmd.Name.String(), cmd.Old.String(), cmd.New.String()
+	branchRef, newSHA := cmd.Name.String(), cmd.New.String()
 	var indexed indexedPush
 	var branchID string
 	facts, err := m.storeFilePushBytes(ctx, snap, cmd.New)
 	if err != nil {
 		return err
 	}
-	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	m.moveWhenOverUnderLock(ctx)
+	record := func() error {
+		return m.recordFilePushRows(ctx, snap, cmd, facts, &indexed, &branchID)
+	}
+	err = record()
+	if m.history != nil && databaseIsFull(err) && m.moveUnderLock(ctx) == nil {
+		err = record()
+	}
+	if err != nil {
+		return err
+	}
+	m.recordCommitInCatalog(ctx, repoRow.ID, indexed.head)
+	m.announcePush(ctx, repoRow, branchRef, newSHA, branchID, indexed, start)
+	m.moveWhenOverUnderLock(ctx)
+	return nil
+}
+
+func (m *gitManager) recordFilePushRows(ctx context.Context, snap *fileSnapshot, cmd *packp.Command, facts pushedBlobFacts, indexed *indexedPush, branchID *string) error {
+	repoRow := snap.repo
+	branchRef, oldSHA, newSHA := cmd.Name.String(), cmd.Old.String(), cmd.New.String()
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := takeWriteLock(tx, m.tables.Branches); err != nil {
 			return err
 		}
@@ -45,21 +65,15 @@ func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd
 		if err := scoped.requireBranchAt(ctx, repoRow.ID, branchRef, oldSHA); err != nil {
 			return err
 		}
-		if indexed, err = scoped.indexPushedObjects(ctx, repo, repoRow, branchRef, oldSHA, newSHA); err != nil {
+		if *indexed, err = scoped.indexPushedObjects(ctx, repo, repoRow, branchRef, oldSHA, newSHA); err != nil {
 			return err
 		}
 		if err = scoped.storePushedObjects(ctx, repo, repoRow, cmd.New, facts); err != nil {
 			return err
 		}
-		branchID, err = scoped.movePushedBranch(ctx, repoRow, branchRef, oldSHA, indexed.head)
+		*branchID, err = scoped.movePushedBranch(ctx, repoRow, branchRef, oldSHA, indexed.head)
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	m.recordCommitInCatalog(ctx, repoRow.ID, indexed.head)
-	m.announcePush(ctx, repoRow, branchRef, newSHA, branchID, indexed, start)
-	return nil
 }
 
 func (m *gitManager) storeFilePushBytes(ctx context.Context, snap *fileSnapshot, tip gogitplumbing.Hash) (pushedBlobFacts, error) {

@@ -18,7 +18,7 @@ func (m *gitManager) allBlobsAtCommit(ctx context.Context, commitID string) ([]m
 			return blobs, nil
 		}
 	}
-	blobs, err := BlobsAtCommit(m.db.WithContext(ctx), m.tables, commitID)
+	blobs, err := m.blobsAtCommit(ctx, commitID)
 	if err != nil {
 		return nil, fmt.Errorf("allBlobsAtCommit %s: %w", commitID, err)
 	}

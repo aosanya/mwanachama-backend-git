@@ -44,9 +44,8 @@ func (m *gitManager) CreateTag(ctx context.Context, req CreateTagRequest) (model
 		return models.Tag{}, ErrTagAlreadyExists
 	}
 
-	var commitRow models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("id = ?", req.CommitID).First(&commitRow).Error; err != nil {
+	commitRow, err := m.commitByID(ctx, req.CommitID)
+	if err != nil {
 		return models.Tag{}, fmt.Errorf("CreateTag: commit %s: %w", req.CommitID, ErrBranchNotFound)
 	}
 

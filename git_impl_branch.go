@@ -165,9 +165,11 @@ func (m *gitManager) mergeBranch(ctx context.Context, branchID string) (models.B
 		if readErr != nil {
 			return fmt.Errorf("re-read default branch: %w", readErr)
 		}
-		var mergeErr error
-		updated, mergeErr = m.mergeIntoDefault(ctx, sourceBranch, currentDefault)
-		return mergeErr
+		return m.writeWithMove(ctx, func() error {
+			var mergeErr error
+			updated, mergeErr = m.mergeIntoDefault(ctx, sourceBranch, currentDefault)
+			return mergeErr
+		})
 	})
 	if lockErr != nil {
 		var conflict *ErrMergeConflict
@@ -340,9 +342,8 @@ func (m *gitManager) defaultBranch(ctx context.Context, repositoryID string) (mo
 // in). Returns [ErrMergeConcurrencyConflict] if the row didn't match.
 // Pass "" to skip the check (used by IndexPushedBranch).
 func (m *gitManager) advanceBranchHead(ctx context.Context, branchID, newCommitID, expectedHeadCommitID string) (models.Branch, error) {
-	var commitRow models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("id = ?", newCommitID).First(&commitRow).Error; err != nil {
+	commitRow, err := m.commitByID(ctx, newCommitID)
+	if err != nil {
 		return models.Branch{}, fmt.Errorf("advanceBranchHead: get commit: %w", err)
 	}
 

@@ -147,6 +147,32 @@ func NeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, e
 		{t.Keywords, "parent_id", "id", "has_child"},
 	}
 
+	edges, err := edgesOfShapes(db, shapes, frontier)
+	if err != nil {
+		return nil, err
+	}
+
+	refQ := fmt.Sprintf("SELECT name, from_blob_id AS from_id, to_blob_id AS to_id FROM %s WHERE from_blob_id IN ? OR to_blob_id IN ?", t.BlobReferences)
+	var refRows []RawEdge
+	if err := db.Raw(refQ, frontier, frontier).Scan(&refRows).Error; err != nil {
+		return nil, fmt.Errorf("NeighborhoodEdges: blob_references: %w", err)
+	}
+	edges = append(edges, refRows...)
+
+	return edges, nil
+}
+
+func historyNeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, error) {
+	return edgesOfShapes(db, []edgeShape{
+		{t.Commits, "repository_id", "id", "has_commit"},
+		{t.Commits, "id", "tree_id", "has_tree"},
+		{t.CommitParents, "commit_id", "parent_id", "has_parent"},
+		{t.TreeBlobs, "tree_id", "blob_id", "has_blob"},
+		{t.TreeSubtrees, "tree_id", "subtree_id", "has_subtree"},
+	}, frontier)
+}
+
+func edgesOfShapes(db *gorm.DB, shapes []edgeShape, frontier []string) ([]RawEdge, error) {
 	var edges []RawEdge
 	for _, s := range shapes {
 		q := fmt.Sprintf("SELECT ? AS name, %s AS from_id, %s AS to_id FROM %s WHERE %s IN ? OR %s IN ?",
@@ -157,13 +183,5 @@ func NeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, e
 		}
 		edges = append(edges, rows...)
 	}
-
-	refQ := fmt.Sprintf("SELECT name, from_blob_id AS from_id, to_blob_id AS to_id FROM %s WHERE from_blob_id IN ? OR to_blob_id IN ?", t.BlobReferences)
-	var refRows []RawEdge
-	if err := db.Raw(refQ, frontier, frontier).Scan(&refRows).Error; err != nil {
-		return nil, fmt.Errorf("NeighborhoodEdges: blob_references: %w", err)
-	}
-	edges = append(edges, refRows...)
-
 	return edges, nil
 }

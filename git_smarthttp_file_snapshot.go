@@ -109,12 +109,12 @@ func (m *gitManager) nearestStoredCommit(ctx context.Context, snap *fileSnapshot
 		if commitID == "" {
 			return "", false
 		}
-		parentIDs, err := CommitParentIDs(m.db.WithContext(ctx), m.tables, commitID)
+		parentIDs, err := m.commitParentIDs(ctx, commitID)
 		if err != nil || len(parentIDs) == 0 {
 			return "", false
 		}
-		var parent models.Commit
-		if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", parentIDs[0]).First(&parent).Error; err != nil {
+		parent, err := m.commitByID(ctx, parentIDs[0])
+		if err != nil {
 			return "", false
 		}
 		sha, commitID = parent.SHA, parent.ID

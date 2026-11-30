@@ -155,9 +155,8 @@ func (m *gitManager) requireNewTag(ctx context.Context, repoID, name string) err
 }
 
 func (m *gitManager) createPushedTag(ctx context.Context, repoID, name string, target tagTarget) error {
-	var commitRow models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("sha = ?", target.commit.String()).First(&commitRow).Error; err != nil {
+	commitRow, err := m.commitBySHA(ctx, target.commit.String())
+	if err != nil {
 		return fmt.Errorf("find commit row for %s: %w", shortSHA(target.commit.String()), err)
 	}
 	now := models.NowRFC3339()

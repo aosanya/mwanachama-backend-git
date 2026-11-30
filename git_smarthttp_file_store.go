@@ -26,8 +26,8 @@ func (m *gitManager) storePushedObjects(ctx context.Context, repo *gogit.Reposit
 		}
 		visited[hash] = true
 
-		var row models.Commit
-		if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("sha = ?", hash.String()).First(&row).Error; err != nil {
+		row, err := m.commitBySHA(ctx, hash.String())
+		if err != nil {
 			return fmt.Errorf("find commit row %s: %w", shortSHA(hash.String()), err)
 		}
 		if m.commitObjectRecorded(row) {

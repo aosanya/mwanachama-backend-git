@@ -43,25 +43,26 @@ func (m *gitManager) commitLinksOf(ctx context.Context, rows []models.Commit) (m
 			treeIDs = append(treeIDs, r.TreeID)
 		}
 	}
-	treeSHAs := map[string]string{}
-	for _, chunk := range chunked(treeIDs) {
-		var found []struct{ ID, SHA string }
-		if err := m.db.WithContext(ctx).Table(m.tables.Trees).Select("id", "sha").Where("id IN ?", chunk).Scan(&found).Error; err != nil {
-			return nil, fmt.Errorf("trees of commits: %w", err)
-		}
-		for _, f := range found {
-			treeSHAs[f.ID] = f.SHA
-		}
+	treeSHAs, err := m.treeIDsAndSHAs(ctx, treeIDs)
+	if err != nil {
+		return nil, fmt.Errorf("trees of commits: %w", err)
+	}
+	parentLinks, err := m.parentLinksOf(ctx, commitIDs)
+	if err != nil {
+		return nil, fmt.Errorf("parents of commits: %w", err)
+	}
+	var parentIDs []string
+	for _, l := range parentLinks {
+		parentIDs = append(parentIDs, l.ParentID)
+	}
+	parentSHAs, err := m.commitSHAsByID(ctx, parentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("parents of commits: %w", err)
 	}
 	parents := map[string][]string{}
-	query := fmt.Sprintf("SELECT cp.commit_id AS commit_id, c.sha AS sha FROM %s cp JOIN %s c ON c.id = cp.parent_id WHERE cp.commit_id IN ? ORDER BY cp.commit_id, cp.parent_index", m.tables.CommitParents, m.tables.Commits)
-	for _, chunk := range chunked(commitIDs) {
-		var found []struct{ CommitID, SHA string }
-		if err := m.db.WithContext(ctx).Raw(query, chunk).Scan(&found).Error; err != nil {
-			return nil, fmt.Errorf("parents of commits: %w", err)
-		}
-		for _, f := range found {
-			parents[f.CommitID] = append(parents[f.CommitID], f.SHA)
+	for _, l := range parentLinks {
+		if sha, ok := parentSHAs[l.ParentID]; ok {
+			parents[l.CommitID] = append(parents[l.CommitID], sha)
 		}
 	}
 	for _, r := range rows {
@@ -83,8 +84,8 @@ func commitBytesFrom(row models.Commit, links commitLinks) ([]byte, bool) {
 }
 
 func (m *gitManager) storedCommitBytes(ctx context.Context, sha string) ([]byte, bool, error) {
-	var rows []models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("sha = ?", sha).Order("id").Find(&rows).Error; err != nil {
+	rows, err := m.commitsBySHA(ctx, sha)
+	if err != nil {
 		return nil, false, fmt.Errorf("commit %s: %w", shortSHA(sha), err)
 	}
 	links, err := m.commitLinksOf(ctx, rows)

@@ -155,12 +155,14 @@ func (m *gitManager) WriteFile(ctx context.Context, req WriteFileRequest) (model
 func (m *gitManager) commitPathChange(ctx context.Context, req WriteFileRequest, remove bool) (models.Commit, error) {
 	var result models.Commit
 	lockErr := m.locker.WithMergeLock(ctx, func() error {
-		c, err := m.writeFileLocked(ctx, req, remove)
-		if err != nil {
-			return err
-		}
-		result = c
-		return nil
+		return m.writeWithMove(ctx, func() error {
+			c, err := m.writeFileLocked(ctx, req, remove)
+			if err != nil {
+				return err
+			}
+			result = c
+			return nil
+		})
 	})
 	if lockErr != nil {
 		return models.Commit{}, plainWriteError(lockErr)
@@ -216,9 +218,8 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 	}
 	if branch.HeadCommitID != "" {
 		change.parentIDs = []string{branch.HeadCommitID}
-		var parentRow models.Commit
-		if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-			Where("id = ?", branch.HeadCommitID).First(&parentRow).Error; err != nil {
+		parentRow, err := m.commitByID(ctx, branch.HeadCommitID)
+		if err != nil {
 			return models.Commit{}, fmt.Errorf("WriteFile: get parent commit: %w", err)
 		}
 		if parentRow.SHA != "" {
@@ -623,16 +624,15 @@ func (m *gitManager) findBlobAtCommit(ctx context.Context, commitID, path string
 // walkCommitChain returns startCommitID and its ancestors (newest-first),
 // via [CommitChainIDs], up to limit commits (0 = no limit).
 func (m *gitManager) walkCommitChain(ctx context.Context, startCommitID string, limit int) ([]models.Commit, error) {
-	ids, err := CommitChainIDs(m.db.WithContext(ctx), m.tables, startCommitID, limit)
+	ids, err := m.commitChainIDs(ctx, startCommitID, limit)
 	if err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	var rows []models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	rows, err := m.commitsByID(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	byID := make(map[string]models.Commit, len(rows))
@@ -669,7 +669,7 @@ func (m *gitManager) commitTouchesPath(ctx context.Context, commitID, path strin
 	if err != nil {
 		return true
 	}
-	parentIDs, err := CommitParentIDs(m.db.WithContext(ctx), m.tables, commitID)
+	parentIDs, err := m.commitParentIDs(ctx, commitID)
 	if err != nil {
 		return true
 	}
@@ -701,14 +701,10 @@ func (m *gitManager) resolveRef(ctx context.Context, ref string) (string, error)
 		return branch.HeadCommitID, nil
 	}
 	// Try as a commit row ID directly.
-	var row models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("id = ?", ref).First(&row).Error; err == nil {
+	if _, err := m.commitByID(ctx, ref); err == nil {
 		return ref, nil
 	}
-	// Try as a SHA.
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("sha = ?", ref).First(&row).Error; err == nil {
+	if row, err := m.commitBySHA(ctx, ref); err == nil {
 		return row.ID, nil
 	}
 	return "", ErrRefNotFound

@@ -24,9 +24,7 @@ func (m *gitManager) readsByWalking() bool {
 }
 
 func (m *gitManager) treeRowsBySHA(ctx context.Context, sha string) ([]models.Tree, error) {
-	var rows []models.Tree
-	err := m.db.WithContext(ctx).Table(m.tables.Trees).
-		Where("sha = ? AND NOT deleted", sha).Order("id").Find(&rows).Error
+	rows, err := m.treesBySHA(ctx, sha)
 	if err != nil {
 		return nil, fmt.Errorf("tree %s: %w", shortSHA(sha), err)
 	}

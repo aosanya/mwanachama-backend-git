@@ -16,21 +16,21 @@ type blobKey struct {
 }
 
 func (m *gitManager) rootTreeOf(ctx context.Context, commitID string) (string, error) {
-	var commit models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", commitID).Limit(1).Find(&commit).Error; err != nil {
+	commits, err := m.commitsByID(ctx, []string{commitID})
+	if err != nil {
 		return "", fmt.Errorf("commit %s: %w", commitID, err)
 	}
-	if commit.ID == "" || commit.TreeID == "" {
+	if len(commits) == 0 || commits[0].TreeID == "" {
 		return "", nil
 	}
-	var tree models.Tree
-	if err := m.db.WithContext(ctx).Table(m.tables.Trees).Where("id = ?", commit.TreeID).Limit(1).Find(&tree).Error; err != nil {
+	trees, err := m.treesByID(ctx, []string{commits[0].TreeID})
+	if err != nil {
 		return "", fmt.Errorf("tree of commit %s: %w", commitID, err)
 	}
-	if tree.ID == "" {
+	if len(trees) == 0 {
 		return "", fmt.Errorf("tree of commit %s: %w", commitID, errTreeNotStored)
 	}
-	return tree.SHA, nil
+	return trees[0].SHA, nil
 }
 
 func (m *gitManager) blobsForFiles(ctx context.Context, files []treeFile) ([]models.Blob, error) {

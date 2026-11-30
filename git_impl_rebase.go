@@ -36,8 +36,11 @@ func (m *gitManager) RebaseBranch(ctx context.Context, req RebaseBranchRequest) 
 		if err != nil {
 			return err
 		}
-		result, err = m.rebaseOnto(ctx, branch, target)
-		return err
+		return m.writeWithMove(ctx, func() error {
+			var rebaseErr error
+			result, rebaseErr = m.rebaseOnto(ctx, branch, target)
+			return rebaseErr
+		})
 	})
 	if lockErr != nil {
 		return models.Branch{}, fmt.Errorf("RebaseBranch: %w", lockErr)
@@ -101,14 +104,12 @@ func (m *gitManager) rebaseOnto(ctx context.Context, branch, target models.Branc
 func (m *gitManager) ownCommits(ctx context.Context, headID, baseID string) ([]models.Commit, error) {
 	var chain []models.Commit
 	for current := headID; current != baseID; {
-		var row models.Commit
-		if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-			Where("id = ?", current).First(&row).Error; err != nil {
+		row, err := m.commitByID(ctx, current)
+		if err != nil {
 			return nil, fmt.Errorf("get commit %s: %w", current, err)
 		}
-		var links []models.CommitParent
-		if err := m.db.WithContext(ctx).Table(m.tables.CommitParents).
-			Where("commit_id = ?", current).Order("parent_index").Find(&links).Error; err != nil {
+		links, err := m.parentLinksOf(ctx, []string{current})
+		if err != nil {
 			return nil, fmt.Errorf("get parents of commit %s: %w", current, err)
 		}
 		if len(links) > 1 {
@@ -156,9 +157,8 @@ func (m *gitManager) writeReplayedCommit(ctx context.Context, repositoryID strin
 	commitTime := time.Now().UTC()
 	now := commitTime.Format(time.RFC3339)
 
-	var parentRow models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-		Where("id = ?", parentID).First(&parentRow).Error; err != nil {
+	parentRow, err := m.commitByID(ctx, parentID)
+	if err != nil {
 		return models.Commit{}, fmt.Errorf("get parent commit %s: %w", parentID, err)
 	}
 

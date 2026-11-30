@@ -96,8 +96,8 @@ func (m *gitManager) indexPushedObjects(ctx context.Context, repo *gogit.Reposit
 		return indexedPush{}, fmt.Errorf("IndexPushedBranch %s/%s: upsert tree: %w", repoName, branchRef, err)
 	}
 
-	var headCommitRow models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("sha = ?", newSHA).First(&headCommitRow).Error; err != nil {
+	headCommitRow, err := m.commitBySHA(ctx, newSHA)
+	if err != nil {
 		return indexedPush{}, fmt.Errorf("IndexPushedBranch %s/%s: find head commit row for %s: %w", repoName, branchRef, shortSHA(newSHA), err)
 	}
 	if rootTreeID != "" && headCommitRow.TreeID == "" {
@@ -256,9 +256,8 @@ func (m *gitManager) linkCommitParents(ctx context.Context, rows []models.Commit
 		}
 	}
 	if len(lookup) > 0 {
-		var existing []models.Commit
-		if err := m.db.WithContext(ctx).Table(m.tables.Commits).
-			Select("id", "sha").Where("sha IN ?", lookup).Find(&existing).Error; err != nil {
+		existing, err := lookupRows(ctx, m, rowLookup{table: m.tables.Commits, keyCol: "sha", selectCols: []string{"id", "sha"}}, lookup, commitSHA)
+		if err != nil {
 			return fmt.Errorf("resolve parent commit rows: %w", err)
 		}
 		for _, r := range existing {
@@ -286,11 +285,11 @@ func (m *gitManager) linkCommitParents(ctx context.Context, rows []models.Commit
 }
 
 func (m *gitManager) commitRowExists(ctx context.Context, sha string) (bool, error) {
-	var count int64
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("sha = ?", sha).Count(&count).Error; err != nil {
+	rows, err := m.commitsBySHA(ctx, sha)
+	if err != nil {
 		return false, fmt.Errorf("commitRowExists %s: %w", shortSHA(sha), err)
 	}
-	return count > 0, nil
+	return len(rows) > 0, nil
 }
 
 func (m *gitManager) upsertTreeIdempotent(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, pathPrefix, now string) (string, error) {

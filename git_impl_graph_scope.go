@@ -14,8 +14,8 @@ func (m *gitManager) nodesAtBranchHead(ctx context.Context, branch models.Branch
 	}
 	db := m.db.WithContext(ctx)
 
-	var commitIDs []string
-	if err := db.Table(m.tables.Commits).Where("repository_id = ?", branch.RepositoryID).Pluck("id", &commitIDs).Error; err != nil {
+	commitIDs, err := m.commitIDsOfRepository(ctx, branch.RepositoryID)
+	if err != nil {
 		return nil, fmt.Errorf("nodesAtBranchHead: commits: %w", err)
 	}
 	for _, id := range commitIDs {
@@ -23,9 +23,13 @@ func (m *gitManager) nodesAtBranchHead(ctx context.Context, branch models.Branch
 	}
 	allowed[branch.HeadCommitID] = true
 
-	var head models.Commit
-	if err := db.Table(m.tables.Commits).Where("id = ?", branch.HeadCommitID).Limit(1).Find(&head).Error; err != nil {
+	heads, err := m.commitsByID(ctx, []string{branch.HeadCommitID})
+	if err != nil {
 		return nil, fmt.Errorf("nodesAtBranchHead: head commit: %w", err)
+	}
+	var head models.Commit
+	if len(heads) > 0 {
+		head = heads[0]
 	}
 	frontier := []string{}
 	if head.TreeID != "" {
@@ -33,8 +37,8 @@ func (m *gitManager) nodesAtBranchHead(ctx context.Context, branch models.Branch
 		allowed[head.TreeID] = true
 	}
 	for len(frontier) > 0 {
-		var subtrees []string
-		if err := db.Table(m.tables.TreeSubtrees).Where("tree_id IN ?", frontier).Pluck("subtree_id", &subtrees).Error; err != nil {
+		subtrees, err := m.subtreeIDsOf(ctx, frontier)
+		if err != nil {
 			return nil, fmt.Errorf("nodesAtBranchHead: subtrees: %w", err)
 		}
 		var next []string

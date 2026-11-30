@@ -214,8 +214,7 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 	}
 
 	tipSHA := ref.Hash().String()
-	var headCommitRow models.Commit
-	if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("sha = ?", tipSHA).First(&headCommitRow).Error; err == nil {
+	if headCommitRow, err := m.commitBySHA(ctx, tipSHA); err == nil {
 		if rootTreeID != "" {
 			_ = m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", headCommitRow.ID).
 				Update("tree_id", rootTreeID).Error
