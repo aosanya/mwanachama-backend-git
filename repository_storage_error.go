@@ -3,6 +3,7 @@ package mwanachamagit
 import (
 	"errors"
 	"log/slog"
+	"strings"
 )
 
 var ErrRepositoryUnreadable = errors.New("the repository could not be read")
@@ -26,6 +27,23 @@ func hiddenStorageFailure(plain, cause error) error {
 	return repositoryStorageError{plain: plain, cause: cause}
 }
 
+var ErrRepositoryBusy = errors.New("the repository is busy, database is locked; try again")
+
+var repositoryBusyMarkers = []string{"database is locked", "database table is locked", "SQLITE_BUSY"}
+
 func repositoryUnreadable(cause error) error {
+	if repositoryIsBusy(cause) {
+		return hiddenStorageFailure(ErrRepositoryBusy, cause)
+	}
 	return hiddenStorageFailure(ErrRepositoryUnreadable, cause)
+}
+
+func repositoryIsBusy(cause error) bool {
+	text := cause.Error()
+	for _, marker := range repositoryBusyMarkers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }

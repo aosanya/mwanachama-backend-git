@@ -81,6 +81,8 @@ Hub decision D-35 (issue G148): no answer to a person or an agent checking in wo
 | `RepoFileCache` cannot open or close a file | "the repository could not be read" | the opener's cause |
 | an object that does not fit an empty objects file | `ErrFileTooLarge`, "file exceeds the size limit", so a route answers 413 | `ErrObjectTooLarge` |
 
+A failure whose cause is a lock ("database is locked", "database table is locked" or "SQLITE_BUSY") reads `ErrRepositoryBusy`, "the repository is busy, database is locked; try again", instead of "could not be read". The shared dispatcher (`dispatch/busy.go` in mwanachama-backend-shared) answers 409 "another write got there first, try again" only when an error's text holds one of those words, so the plain text keeps "database is locked" and the person is told to retry, not shown a 500. The markers are listed in backend-git because the shared module's check is not exported in v0.3.0.
+
 An object too big for an empty objects file is reachable only when the file limit is raised past what one file holds (`WithMaxFileSize`); with the 32 MiB default the file is refused first.
 
 Callers wrap these as before, so the answers read, for example, "ReadFile: the repository could not be read", a push's "[remote rejected] topic -> topic (the hub could not record this push: store bytes of <sha>: the repository could not be read)", and the smart HTTP handler's 500 "internal error: the repository could not be read". The declared routes and the tools already answered "internal error" for these, because none of them is in the sentinel table; only the too-large case now answers in words.
