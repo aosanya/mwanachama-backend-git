@@ -2,6 +2,12 @@ package mwanachamagit
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aosanya/mwanachama-backend-git/models"
@@ -132,4 +138,114 @@ func branchIDOf(t *testing.T, branches []models.Branch, name string) string {
 	}
 	t.Fatalf("no branch %s", name)
 	return ""
+}
+
+func blobSHAAt(t *testing.T, f oldRepositoryFile, path string) string {
+	t.Helper()
+	m, db := openOldFileManager(t, f.path)
+	defer closeOldFileManager(t, db)
+	var shas []string
+	if err := db.Table(m.tables.Blobs).Where("path = ?", path).Order("created_at").Pluck("sha", &shas).Error; err != nil || len(shas) == 0 {
+		t.Fatalf("blob rows at %s: %v %v", path, shas, err)
+	}
+	return shas[0]
+}
+
+func rewriteOldBlobRows(t *testing.T, f oldRepositoryFile, sha string, fields map[string]any) {
+	t.Helper()
+	m, db := openOldFileManager(t, f.path)
+	defer closeOldFileManager(t, db)
+	if err := db.Table(m.tables.Blobs).Where("sha = ?", sha).Updates(fields).Error; err != nil {
+		t.Fatalf("rewrite blob %s: %v", sha, err)
+	}
+}
+
+func requireNoFolderRegistered(t *testing.T, f oldRepositoryFile) {
+	t.Helper()
+	entry, err := f.catalog.Lookup(context.Background(), f.repo.ID)
+	if err != nil || entry.FileName != filepath.Base(f.path) || entry.FolderName != "" {
+		t.Errorf("catalog entry = %+v, %v, want the old file's entry unchanged", entry, err)
+	}
+	listed, err := os.ReadDir(f.folder)
+	if err != nil {
+		t.Fatalf("read %s: %v", f.folder, err)
+	}
+	for _, e := range listed {
+		if e.IsDir() {
+			t.Errorf("folder %s was left beside the old file", e.Name())
+		}
+	}
+}
+
+func TestConvertRepositoryFile_ABlobChangedByHandIsRefusedNamingItsSHAAndNothingIsRegistered(t *testing.T) {
+	f := buildOldRepositoryFile(t)
+	sha := blobSHAAt(t, f, "docs/guide.md")
+	forged := []byte("forged by hand\n")
+	rewriteOldBlobRows(t, f, sha, map[string]any{"content": string(forged), "data": base64.StdEncoding.EncodeToString(forged)})
+
+	_, err := convertOldFile(t, f)
+	if err == nil {
+		t.Fatal("a blob whose bytes do not hash to its SHA was taken")
+	}
+	if !errors.Is(err, ErrContentTampered) {
+		t.Errorf("err = %v, want ErrContentTampered", err)
+	}
+	if !strings.Contains(err.Error(), sha) {
+		t.Errorf("err = %q, want it to name %s", err, sha)
+	}
+	for _, word := range []string{f.folder, f.path, filepath.Base(f.path), repoDatabaseName, "objects", "segment", "convert", "attach", "ATTACH", "40,000,000", "40 MB"} {
+		if strings.Contains(err.Error(), word) {
+			t.Errorf("err = %q names %q", err, word)
+		}
+	}
+	requireNoFolderRegistered(t, f)
+}
+
+func TestConvertRepositoryFile_ABlobWhoseBytesWereNeverStoredStaysAStubAndIsReadFromTheCloneAsBefore(t *testing.T) {
+	transportRequireGit(t)
+	ctx := context.Background()
+	f := buildOldRepositoryFile(t)
+	const content = "only on topic\n"
+	sha := blobSHAAt(t, f, "notes/topic.md")
+	clone := t.TempDir()
+	transportGit(t, clone, "init", "--bare", "--quiet")
+	written := exec.Command("git", "hash-object", "-w", "--stdin")
+	written.Dir, written.Stdin = clone, strings.NewReader(content)
+	if out, err := written.Output(); err != nil || strings.TrimSpace(string(out)) != sha {
+		t.Fatalf("hash-object = %q, %v, want %s", out, err, sha)
+	}
+	rewriteOldBlobRows(t, f, sha, map[string]any{"content": "", "data": ""})
+	m, db := openOldFileManager(t, f.path)
+	if err := db.Table(m.tables.Repositories).Where("id = ?", f.repo.ID).Update("bare_clone_path", clone).Error; err != nil {
+		t.Fatalf("set clone path: %v", err)
+	}
+	closeOldFileManager(t, db)
+
+	if _, err := convertOldFile(t, f); err != nil {
+		t.Fatalf("ConvertRepositoryFile: %v", err)
+	}
+	entry := requireFolderEntry(t, f)
+	rf := openConvertedFolder(t, f, entry)
+	folder := rf.GitManager.(*gitManager)
+
+	if _, err := folder.blobBytes.get(sha); !errors.Is(err, ErrObjectNotFound) {
+		t.Errorf("stub %s in the folder's store: %v, want ErrObjectNotFound", sha, err)
+	}
+	var rows []models.Blob
+	if err := folder.db.Table(folder.tables.Blobs).Where("sha = ?", sha).Find(&rows).Error; err != nil || len(rows) == 0 {
+		t.Fatalf("stub rows = %+v, %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.Size != int64(len(content)) || row.Content != "" || row.Data != "" {
+			t.Errorf("stub row = %+v, want size %d and no bytes", row, len(content))
+		}
+	}
+	branches, err := rf.ListBranches(ctx, f.repo.ID)
+	if err != nil {
+		t.Fatalf("ListBranches: %v", err)
+	}
+	read, err := rf.ReadFile(ctx, branchIDOf(t, branches, "topic"), "notes/topic.md")
+	if err != nil || read.Content != content {
+		t.Errorf("ReadFile of the stub = %+v, %v, want %q from the clone", read, err, content)
+	}
 }
