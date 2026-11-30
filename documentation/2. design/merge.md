@@ -30,11 +30,11 @@ In a repository folder the same rule runs on the three root trees and skips ever
 
 A path counts as changed when its blob SHA differs from the base, and absence is its own state, so a delete is a change.
 
-The merge commit has two parents, `[default head, source head]`, the message `Merge branch '<source>' into <default>`, and the merged tree. The default head then moves to it with a compare-and-swap on the head that was read before the merge (`advanceBranchHead`). A fast-forward uses the same swap.
+The merge commit has two parents, `[default head, source head]`, the message `Merge branch '<source>' into <default>`, and the merged tree. The default head then moves to it with a compare-and-swap on the head that was read before the merge (`advanceBranchHead`). A fast-forward uses the same swap, and a default branch with no commits is moved only while it still has none (`moveBranchHeadFrom`).
 
 ## A moved head
 
-If the default head is no longer the one read before the merge, the swap fails and `ErrMergeConcurrencyConflict` is returned. Under the lock this needs a writer outside the module. The merge commit's rows are already written and stay unreferenced; no branch points at them.
+If the default head is no longer the one read before the merge, the swap fails and `ErrMergeConcurrencyConflict` is returned. Under the lock this needs a writer that does not hold it, such as a push, a branch fetch or a second handle on the same repository; see [Moving a branch head](../3.%20implementation/branch-head-moves.md). The merge commit's rows are already written and stay unreferenced; no branch points at them.
 
 ## Merge requests
 

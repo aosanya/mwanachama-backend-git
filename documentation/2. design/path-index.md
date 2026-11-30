@@ -77,8 +77,8 @@ Several folders: drop a prefix that starts with another prefix in the list, then
 
 | Function | File | What it does | Tx | Needed |
 |----------|------|--------------|----|--------|
-| `advanceBranchHead` | `git_impl_branch.go` | Moves a head. All the next six rows use it. | No | Becomes the transaction below |
-| ... from `writeFileLocked` (`WriteFile`, `DeleteFile`) | `git_impl_fileops.go` | New commit. Merge lock, no expected head. | No | Covered by `advanceBranchHead` |
+| `updateBranchHead`, behind `advanceBranchHead` and `moveBranchHeadFrom` | `git_impl_branch.go` | Moves a head. All the next six rows use it. | No | Becomes the transaction below and keeps its compare |
+| ... from `writeFileLocked` (`WriteFile`, `DeleteFile`) | `git_impl_fileops.go` | New commit. Merge lock; moves only from the head it read and retries. | No | Covered by `updateBranchHead` |
 | ... from `mergeIntoDefault` (two fast-forwards), `mergeIntoDefaultByFileMaps` | `git_impl_branch.go` | Default head moves. Merge lock. | No | Also drop the source rows |
 | ... from `mergeIntoDefaultByTrees` | `git_impl_merge_trees.go` | Default head moves. Merge lock. | No | Also drop the source rows |
 | ... from `rebaseOnto` (two places) | `git_impl_rebase.go` | Branch head moves. Merge lock. | No | Covered |
@@ -108,7 +108,7 @@ Rollback moves no head. It only deletes branches. Tags, tag push and merge reque
 
 Commits, trees and blobs are still written before the transaction, as today. A crash leaves unused rows, never a wrong index.
 
-Rule 3 matters. By reading the code (not reproduced), `WriteFile` passes no expected head and a push into a repository folder does not take the merge lock, so a push can land between the two. That older fault can overwrite the push. The index stays equal to the head that wins.
+Rule 3 matters. A push into a repository folder does not take the merge lock, so it can land while a write is being built. The write then loses the compare on the head and is made again on the new head (G150, see [Moving a branch head](../3.%20implementation/branch-head-moves.md)). The index stays equal to the head that wins.
 
 ### The cases
 
