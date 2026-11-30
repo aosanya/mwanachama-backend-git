@@ -389,3 +389,78 @@ func TestGraphHeadFiles_MergeCopiesTheTagsOfEveryFileWithTheSameContent(t *testi
 		t.Errorf("default branch after the merge = %v, want both files with the content", got)
 	}
 }
+
+func opensDuringMerge(t *testing.T, files int, tagged bool) int {
+	t.Helper()
+	ctx := context.Background()
+	rf, _, main := newFeatureRepo(t)
+	m := transportManager(t, rf)
+	seed := make([]featureFile, 0, files)
+	for i := 0; i < files; i++ {
+		seed = append(seed, featureFile{Path: fmt.Sprintf("d%02d/f%03d.md", i%16, i), Content: fmt.Sprintf("file %d", i)})
+	}
+	writeFeatureFiles(t, rf, main.ID, seed)
+	side, err := rf.CreateBranch(ctx, CreateBranchRequest{RepositoryID: main.RepositoryID, Name: "side"})
+	if err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	writeFeatureFiles(t, rf, side.ID, []featureFile{{Path: "d03/f003.md", Content: "changed on the side"}})
+	writeFeatureFiles(t, rf, main.ID, []featureFile{{Path: "d05/f005.md", Content: "changed on the default"}})
+	if tagged {
+		kw := mustCreateKeyword(t, rf, CreateKeywordRequest{Name: "marked"})
+		mustCreateEdge(t, rf, CreateEdgeRequest{BranchID: side.ID, FromEntityID: blobOnBranch(t, rf, side.ID, "d03/f003.md").ID, RelationshipName: "tagged_with", ToEntityID: kw.ID})
+	}
+	opens := countTreeOpens(t, m)
+	if _, err := rf.MergeBranch(ctx, side.ID); err != nil {
+		t.Fatalf("MergeBranch: %v", err)
+	}
+	return opens.count()
+}
+
+func TestGraphHeadFiles_AMergeWithNoTagsOrReferencesOpensTheTreesOfTheChangeOnly(t *testing.T) {
+	small, large := opensDuringMerge(t, 16, false), opensDuringMerge(t, 256, false)
+	t.Logf("trees opened by MergeBranch with no tags: %d at 16 files, %d at 256 files", small, large)
+	if small != large || large > 4 {
+		t.Errorf("MergeBranch opened %d trees at 16 files and %d at 256 files, want the same number and at most 4", small, large)
+	}
+}
+
+func TestGraphHeadFiles_AMergeWithTagsStreamsTheHeadOnceForTheEdgeCopy(t *testing.T) {
+	small, large := opensDuringMerge(t, 16, true), opensDuringMerge(t, 256, true)
+	t.Logf("trees opened by MergeBranch with a tag on the branch: %d at 16 files, %d at 256 files", small, large)
+	if limit := 1 + 16 + 4; large > limit {
+		t.Errorf("MergeBranch with a tag opened %d trees at 256 files, want at most %d (the 16 folders of the head, the root and the merge)", large, limit)
+	}
+}
+
+func opensDuringWriteAndDelete(t *testing.T, files int) (int, int) {
+	t.Helper()
+	ctx := context.Background()
+	rf, _, main := newFeatureRepo(t)
+	m := transportManager(t, rf)
+	seed := make([]featureFile, 0, files)
+	for i := 0; i < files; i++ {
+		seed = append(seed, featureFile{Path: fmt.Sprintf("d%02d/f%03d.md", i%16, i), Content: fmt.Sprintf("file %d", i)})
+	}
+	writeFeatureFiles(t, rf, main.ID, seed)
+	opens := countTreeOpens(t, m)
+	writeFeatureFiles(t, rf, main.ID, []featureFile{{Path: "d03/f003.md", Content: "rewritten"}})
+	write := opens.count()
+	opens.reset()
+	if _, err := rf.DeleteFile(ctx, DeleteFileRequest{BranchID: main.ID, Path: "d05/f005.md"}); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	return write, opens.count()
+}
+
+func TestGraphHeadFiles_AWriteAndADeleteOpenOnlyTheTreesOnTheirPath(t *testing.T) {
+	smallWrite, smallDelete := opensDuringWriteAndDelete(t, 32)
+	largeWrite, largeDelete := opensDuringWriteAndDelete(t, 256)
+	t.Logf("trees opened: write %d at 32 files and %d at 256, delete %d and %d", smallWrite, largeWrite, smallDelete, largeDelete)
+	if smallWrite != largeWrite || smallDelete != largeDelete {
+		t.Errorf("trees opened grow with the file count: write %d then %d, delete %d then %d", smallWrite, largeWrite, smallDelete, largeDelete)
+	}
+	if largeWrite > 5 || largeDelete > 7 {
+		t.Errorf("trees opened in 16 folders: write %d, delete %d, want at most 5 and 7 (the trees on the path)", largeWrite, largeDelete)
+	}
+}
