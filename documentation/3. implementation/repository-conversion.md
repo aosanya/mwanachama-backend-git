@@ -49,7 +49,7 @@ The empty blob has no bytes to store whatever its rows say, so it is neither a s
 
 ## Order
 
-1. **Check.** The catalog is listed. An entry that already names a folder for the repository answers `ErrRepositoryUpToDate`, and nothing is touched. An entry of another repository that holds the folder name is refused. Every object of the old file is read and checked. Then `<agency>/<name>` is looked at: unless nothing is there, or only what a stopped run left ([below](#finished-or-half-done)), the run is refused and nothing is touched.
+1. **Check.** The catalog is listed. An entry that already names a folder for the repository answers `ErrRepositoryUpToDate`, and nothing is touched. An entry of another repository that holds the folder name is refused. Every object of the old file is read and checked. Then the agency folder is taken ([below](#one-run-and-one-folder-per-repository)), every other repository folder in it is read for its repository id and a folder that holds this repository refuses the run with `ErrRepositoryUpToDate`. Then `<agency>/<name>` is looked at: unless nothing is there, or only what a stopped run left ([below](#finished-or-half-done)), the run is refused and nothing is touched.
 2. **Working folder.** `<agency>/.<name>.incoming` is made after removing what an earlier run left, there or unfinished at `<agency>/<name>`. `<name>` is the old file name without `.db`, or the repository's id when that is not a plain folder name, so every run of one old file asks for the same folder. A leading dot keeps the working folder from being taken for a repository by the catalog, the opener and the backup.
 3. **Objects.** The new `repo.db` is opened with `OpenRepoFile`, then every distinct blob with bytes is put through `putBlobBytes`. A test hook, `afterObjects`, runs here.
 4. **Work state rows.** The repository row, keywords, merge requests, import and fetch jobs and the setting tables are inserted as they are, with their ids. Each branch row is inserted without a head: `unplacedBranch`.
@@ -93,7 +93,18 @@ A backup copies only the database files, so a restored copy of a marked folder h
 
 A folder is never registered until it is whole, and the old file is never changed, so a rerun that builds again starts from the old file.
 
-Two runs into one agency folder at the same time are not guarded against: the second removes the working folder of the first. The command is run by one operator at a time.
+## One run and one folder per repository
+
+Two guards, both before anything is written, so a refusal changes nothing.
+
+| Guard | What it does | Answer |
+|-------|--------------|--------|
+| One run per agency folder | A run takes an exclusive, non-blocking lock on a hidden file in the agency folder (`.copying.lock`, `flock`) after the hash check and before it looks at the folder. A run that cannot take it is refused at once and does not wait. The lock is released, and its file removed, when the run ends, however it ends; a run that is killed leaves the file and the system frees the lock, so the next run takes it. After taking the lock a run checks that the file is still the one at that path, so a run that released at that moment cannot leave two holders. | `ErrAnotherCopyRunning` |
+| One folder per repository | Every other plain-named folder of the agency folder that has a `repo.db` is opened read only and asked for its repository id. A folder that holds the id of the repository being converted refuses the run, whatever the old file is called and whatever the catalog knows. A folder that cannot be read is skipped and named in the operator's log. | `ErrRepositoryUpToDate` |
+
+The second guard is what stops a copy of an old file (`widgets-copy.db` of a repository already converted as `widgets`) from becoming a second folder: the folder name comes from the file name, so the check on `<agency>/<name>` never sees the first folder, and the in-memory catalog of `cmd/repoconvert` only knows the file being converted. A folder of this repository that is still marked `unfinished` refuses the run the same way, and is removed by hand or finished by running its own old file again.
+
+The two refusals are plain sentences: `another copy into this agency is running; wait for it to finish and try again; nothing was changed` and `the repository is already up to date; nothing was changed`. Neither names a file, a folder or how the repository is kept (D-35).
 
 ## What a caller sees
 
@@ -103,7 +114,8 @@ Hub decision D-35 applies: no answer names `repo.db`, an objects file, a segment
 |---------|--------------|------------|
 | A hash does not match | `object <sha>: stored content does not match its recorded hash` | `ErrContentTampered` |
 | A commit or tree has no bytes | `object <sha>: object is not stored` | `ErrObjectNotFound` |
-| The catalog already names a folder for it, or the folder is there and finished or used | `the repository is already up to date; nothing was changed` | `ErrRepositoryUpToDate` |
+| The catalog already names a folder for it, or the folder is there and finished or used, or another folder of the agency holds the repository | `the repository is already up to date; nothing was changed` | `ErrRepositoryUpToDate` |
+| Another run holds the agency folder | `another copy into this agency is running; wait for it to finish and try again; nothing was changed` | `ErrAnotherCopyRunning` |
 | Something that is not a repository folder is where the folder would go, any other step fails, or `afterObjects` stops the run | `the repository could not be copied; the original is unchanged` | `ErrRepositoryCopyFailed` and the cause |
 | A step fails on a lock | `ErrRepositoryBusy`, as everywhere else | `ErrRepositoryBusy` and the cause |
 
@@ -124,7 +136,7 @@ plan, err := InspectRepositoryFile(ctx, oldPath, spec)
 repoconvert -spec <git spec> [-instance <prefix>] [-dry-run] <old file> <agency folder>
 ```
 
-`-instance` defaults to the prefix found in the old file's `<instance>_spec_table_names` table. A real run converts with an in-memory catalog seeded from the old file and prints the folder made, the size of every file in it and the entry the hub must register. A second run into the same agency folder exits 1 and prints no entry: that catalog cannot know what the hub registered, so the folder itself is what is checked. `-dry-run` prints the plan. Neither ever changes or deletes the old file. The old files in `git-repositories/agy60384f75` use the physical table names of `spec/examples/engineering.git.json`, so that spec with the file's own prefix opens them.
+`-instance` defaults to the prefix found in the old file's `<instance>_spec_table_names` table. A real run converts with an in-memory catalog seeded from the old file and prints the folder made, the size of every file in it and the entry the hub must register. A second run into the same agency folder, with the same old file or a copy of it, exits 1 and prints no entry: that catalog cannot know what the hub registered, so the folders themselves are what is checked. `-dry-run` prints the plan. Neither ever changes or deletes the old file. The old files in `git-repositories/agy60384f75` use the physical table names of `spec/examples/engineering.git.json`, so that spec with the file's own prefix opens them.
 
 ## Tests
 
@@ -133,9 +145,10 @@ repoconvert -spec <git spec> [-instance <prefix>] [-dry-run] <old file> <agency 
 | `convert_test.go` | Every file reads back with the encoding, size and content it had in the old file; every branch clones from the folder with the same commits, trees and file bytes as the old file; repository, branches, tag, merge request, keyword and links survive; a blob changed by hand is refused naming only its SHA; a stub stays a stub and is read from the clone; an empty file converts |
 | `convert_large_test.go` | About 100 MB in 1 MB objects splits into objects files of at most 40,000,000 bytes and a small `repo.db`, and every byte reads back |
 | `convert_crash_test.go` | A run stopped after the objects registers nothing and a second run succeeds; a repository already registered as a folder is refused plainly; the old file's bytes and modified time never change |
+| `convert_guard_test.go` | A copy of an old file of an already converted repository is refused with `ErrRepositoryUpToDate`, makes no second folder and leaves the catalog as it was; a run started while another holds the agency folder is refused with `ErrAnotherCopyRunning`, the first run finishes, one folder is made and the lock file is gone |
 | `convert_rerun_test.go` | A second run over a finished folder is refused and keeps what was saved into it, whatever the catalog says; a file, an empty folder or another folder in the way is left alone; a run stopped before the registration is finished by the next one; one stopped after it keeps what is saved afterwards; a failed registration or a mark that cannot be removed leaves the old entry |
 | `convert_fixture_test.go` | The old-format fixture generator, kept: it builds a single-file repository with the code of the single-file layout (branches, a merge, a file four folders deep, a binary file, a tag, a merge request, a keyword, a tag link and a reference) |
-| `cmd/repoconvert/main_test.go` | The command on a temporary file, and its refusal of a second run into the same agency folder |
+| `cmd/repoconvert/main_test.go` | The command on a temporary file, its refusal of a second run into the same agency folder, and its refusal of a copy of an old file already converted: exit 1, no entry printed, one folder |
 
 ## Local repositories
 

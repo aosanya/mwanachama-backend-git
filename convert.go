@@ -88,6 +88,14 @@ func (c *converter) convert(ctx context.Context, oldPath, folder string, catalog
 	if len(failures) > 0 {
 		return ConvertedRepository{}, convertRefusal{failures[0].Err}
 	}
+	unlock, err := lockAgencyFolder(folder)
+	if err != nil {
+		return ConvertedRepository{}, err
+	}
+	defer unlock()
+	if err := refuseRepositoryAlreadyInAgency(ctx, folder, name, repo.ID, s); err != nil {
+		return ConvertedRepository{}, err
+	}
 	final := filepath.Join(folder, name)
 	working := filepath.Join(folder, incomingFolderPrefix+name+incomingFolderSuffix)
 	if err := clearUnfinished(final, working); err != nil {
