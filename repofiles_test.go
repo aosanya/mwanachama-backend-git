@@ -19,6 +19,11 @@ type repoFilesHarness struct {
 
 func newRepoFilesHarness(t *testing.T, max int, registeredNames ...string) *repoFilesHarness {
 	t.Helper()
+	return newRepoFilesHarnessIn(t, t.TempDir(), max, registeredNames...)
+}
+
+func newRepoFilesHarnessIn(t *testing.T, folder string, max int, registeredNames ...string) *repoFilesHarness {
+	t.Helper()
 	s, err := LoadSpec(filepath.Join("spec", "examples", "engineering.git.json"))
 	if err != nil {
 		t.Fatalf("LoadSpec: %v", err)
@@ -38,7 +43,7 @@ func newRepoFilesHarness(t *testing.T, max int, registeredNames ...string) *repo
 		h.mu.Unlock()
 		return rf, nil
 	}
-	files, err := NewRepoFiles(t.TempDir(), max, registered, open)
+	files, err := NewRepoFiles(folder, max, registered, open)
 	if err != nil {
 		t.Fatalf("NewRepoFiles: %v", err)
 	}

@@ -51,3 +51,29 @@ func TestRepositoryFileInFolder_FindsTheFileThroughTheCatalog(t *testing.T) {
 		t.Fatalf("unregistered id = %v, want ErrRepositoryNotCatalogued", err)
 	}
 }
+
+func TestRepositoryFolderAt_ReportsTheTotalOfTheFilesAndIgnoresSubfolders(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "widgets")
+	if err := os.MkdirAll(filepath.Join(dir, "nested"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	for name, size := range map[string]int{"repo.db": 100, "objects-0001.db": 250, "nested/skipped.db": 999} {
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, size), 0o644); err != nil {
+			t.Fatalf("WriteFile %s: %v", name, err)
+		}
+	}
+	name, size, err := RepositoryFolderAt(dir)("any-id-at-all")
+	if err != nil {
+		t.Fatalf("RepositoryFolderAt: %v", err)
+	}
+	if name != "widgets" || size != 350 {
+		t.Fatalf("got %q, %d; want widgets, 350", name, size)
+	}
+}
+
+func TestRepositoryFolderAt_ReportsAMissingFolder(t *testing.T) {
+	_, _, err := RepositoryFolderAt(filepath.Join(t.TempDir(), "gone"))("id")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("got %v, want a not-exist error", err)
+	}
+}

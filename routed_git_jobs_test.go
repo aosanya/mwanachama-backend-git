@@ -13,7 +13,7 @@ func (f *routedGitFixture) inFileOf(t *testing.T, repo models.Repository, use fu
 	if err != nil {
 		t.Fatalf("catalog lookup of %s: %v", repo.Name, err)
 	}
-	err = f.manager.files.With(f.ctx, entry.FileName, func(file *RepoFile) error {
+	err = f.manager.files.With(f.ctx, storeNameOf(t, entry), func(file *RepoFile) error {
 		manager, ok := file.GitManager.(*gitManager)
 		if !ok {
 			t.Fatalf("file of %s holds a %T, want *gitManager", repo.Name, file.GitManager)

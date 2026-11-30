@@ -25,7 +25,7 @@ func NewRoutedGitManager(folder string, maxOpen int, s *spec.Spec, catalog Repos
 	}
 	return &RoutedGitManager{
 		catalog: catalog,
-		folder:  NewRepositoryFolder(folder, catalog, openForCreate),
+		folder:  NewRepositoryFolder(folder, catalog, openForCreate, WithRepoFiles(files)),
 		files:   files,
 	}, nil
 }

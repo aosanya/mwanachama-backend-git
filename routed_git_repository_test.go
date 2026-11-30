@@ -32,8 +32,8 @@ func TestRoutedGitManager_TwoRepositoriesAreBothListedFromTheCatalog(t *testing.
 		t.Fatalf("catalog = %+v, %v; want two entries", entries, err)
 	}
 	for _, entry := range entries {
-		if _, err := os.Stat(filepath.Join(f.folder, entry.FileName)); err != nil {
-			t.Errorf("file of %s: %v", entry.Name, err)
+		if _, err := os.Stat(repositoryDatabaseIn(f.folder, folderNameOf(t, entry))); err != nil {
+			t.Errorf("repo.db of %s: %v", entry.Name, err)
 		}
 	}
 }
@@ -92,11 +92,17 @@ func TestRoutedGitManager_AFileCopiedIntoTheFolderWithNoCatalogEntryIsIgnored(t 
 	if err := f.manager.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(f.folder, entry.FileName))
+	raw, err := os.ReadFile(repositoryDatabaseIn(f.folder, folderNameOf(t, entry)))
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(f.folder, "stray.db"), raw, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.folder, "stray"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(repositoryDatabaseIn(f.folder, "stray"), raw, 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	again := f.reopened(t)
@@ -107,6 +113,10 @@ func TestRoutedGitManager_AFileCopiedIntoTheFolderWithNoCatalogEntryIsIgnored(t 
 	opened := again.files.With(f.ctx, "stray.db", func(*RepoFile) error { return nil })
 	if !errors.Is(opened, ErrRepositoryNotRegistered) {
 		t.Fatalf("opening the stray file = %v, want ErrRepositoryNotRegistered", opened)
+	}
+	openedFolder := again.files.With(f.ctx, "stray", func(*RepoFile) error { return nil })
+	if !errors.Is(openedFolder, ErrRepositoryNotRegistered) {
+		t.Fatalf("opening the stray folder = %v, want ErrRepositoryNotRegistered", openedFolder)
 	}
 }
 
@@ -122,8 +132,8 @@ func TestRoutedGitManager_DeletingARepositoryRemovesItsFileAndItsEntry(t *testin
 	if err := f.manager.DeleteRepo(f.ctx, repo.ID); err != nil {
 		t.Fatalf("DeleteRepo: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.folder, entry.FileName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("file after delete: %v, want not exist", err)
+	if _, err := os.Stat(filepath.Join(f.folder, folderNameOf(t, entry))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("folder after delete: %v, want not exist", err)
 	}
 	if _, err := f.catalog.Lookup(f.ctx, repo.ID); !errors.Is(err, ErrRepositoryNotCatalogued) {
 		t.Fatalf("entry after delete: %v, want not catalogued", err)
@@ -174,6 +184,9 @@ func TestRoutedGitManager_ACommitUpdatesTheCatalogEntrySizeAndLastCommitTime(t *
 	if after.SizeBytes <= before.SizeBytes {
 		t.Fatalf("size %d after the commit, %d before; want it to grow", after.SizeBytes, before.SizeBytes)
 	}
+	if want := totalBytesOfFiles(t, filepath.Join(f.folder, folderNameOf(t, after))); after.SizeBytes != want {
+		t.Fatalf("size %d after the commit, want the total of the files in the folder %d", after.SizeBytes, want)
+	}
 	listed, err := f.manager.ListRepositories(f.ctx)
 	if err != nil || len(listed) != 1 || listed[0].UpdatedAt != after.LastCommitAt {
 		t.Fatalf("ListRepositories = %+v, %v; want UpdatedAt %q", listed, err, after.LastCommitAt)
@@ -199,5 +212,90 @@ func TestRoutedGitManager_ManyRepositoriesShareAFewOpenFiles(t *testing.T) {
 				t.Fatalf("%d files open, want at most 1", open)
 			}
 		}
+	}
+}
+
+func (f *routedGitFixture) registerSingleFileRepository(t *testing.T, fileName, name string) models.Repository {
+	t.Helper()
+	file, err := OpenRepoFile(filepath.Join(f.folder, fileName), f.spec, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("open %s: %v", fileName, err)
+	}
+	repo, err := file.InitRepo(f.ctx, CreateRepoRequest{Name: name})
+	if err != nil {
+		t.Fatalf("InitRepo %s: %v", name, err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close %s: %v", fileName, err)
+	}
+	if err := f.catalog.Register(f.ctx, RepositoryCatalogEntry{ID: repo.ID, Name: name, FileName: fileName}); err != nil {
+		t.Fatalf("register %s: %v", name, err)
+	}
+	return repo
+}
+
+func TestRoutedGitManager_ASingleFileRepositoryAndAFolderRepositoryWorkSideBySide(t *testing.T) {
+	f := newRoutedGitFixture(t, 4)
+	old := f.registerSingleFileRepository(t, "old.db", "old")
+	oldMain, err := f.manager.GetBranchByName(f.ctx, old.ID, old.DefaultBranch)
+	if err != nil {
+		t.Fatalf("GetBranchByName old: %v", err)
+	}
+	fresh, freshMain := f.initRepo(t, "fresh")
+	f.writeAndMerge(t, fresh, freshMain, "plan.md", "from the folder")
+
+	freshEntry, err := f.catalog.Lookup(f.ctx, fresh.ID)
+	if err != nil {
+		t.Fatalf("Lookup fresh: %v", err)
+	}
+	if _, err := os.Stat(repositoryDatabaseIn(f.folder, folderNameOf(t, freshEntry))); err != nil {
+		t.Fatalf("the new repository has no repo.db in its folder: %v", err)
+	}
+	listed, err := f.manager.ListRepositories(f.ctx)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("ListRepositories = %+v, %v; want both", listed, err)
+	}
+	blob, err := f.manager.ReadFile(f.ctx, freshMain.ID, "plan.md")
+	if err != nil || blob.Content != "from the folder" {
+		t.Fatalf("ReadFile = %+v, %v; want the folder repository's file", blob, err)
+	}
+	gotOld, err := f.manager.GetRepository(f.ctx, old.ID)
+	if err != nil || gotOld.Name != "old" {
+		t.Fatalf("GetRepository of the single-file repository = %+v, %v", gotOld, err)
+	}
+	if gotBranch, err := f.manager.GetBranch(f.ctx, oldMain.ID); err != nil || gotBranch.ID != oldMain.ID {
+		t.Fatalf("GetBranch of the single-file repository = %+v, %v", gotBranch, err)
+	}
+
+	if err := f.manager.DeleteRepo(f.ctx, old.ID); err != nil {
+		t.Fatalf("DeleteRepo old: %v", err)
+	}
+	if err := f.manager.DeleteRepo(f.ctx, fresh.ID); err != nil {
+		t.Fatalf("DeleteRepo fresh: %v", err)
+	}
+	if left := namesIn(t, f.folder, true); len(left) != 0 {
+		t.Fatalf("folders left after deleting both = %v", left)
+	}
+	if left := namesIn(t, f.folder, false); len(left) != 0 {
+		t.Fatalf("files left after deleting both = %v", left)
+	}
+}
+
+func TestRoutedGitManager_DeletingARepositoryReleasesItsOpenHandle(t *testing.T) {
+	f := newRoutedGitFixture(t, 4)
+	repo, main := f.initRepo(t, "widgets")
+	f.initRepo(t, "reports")
+	f.writeAndMerge(t, repo, main, "plan.md", "held open")
+	openBefore := f.manager.openFiles()
+	if openBefore != 2 {
+		t.Fatalf("open files before the delete = %d, want both repositories used", openBefore)
+	}
+
+	if err := f.manager.DeleteRepo(f.ctx, repo.ID); err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+
+	if f.manager.openFiles() != openBefore-1 {
+		t.Fatalf("open files after the delete = %d, want %d: the handle of the deleted repository released", f.manager.openFiles(), openBefore-1)
 	}
 }

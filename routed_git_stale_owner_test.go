@@ -37,8 +37,8 @@ func TestRoutedGitManager_ABranchIdRemembersTheFileThatAnsweredFirst(t *testing.
 	if err != nil {
 		t.Fatalf("catalog lookup: %v", err)
 	}
-	if owner, remembered := f.rememberedBranchOwner(work.ID); !remembered || owner != entry.FileName {
-		t.Fatalf("remembered owner = %q, %v; want %q", owner, remembered, entry.FileName)
+	if owner, remembered := f.rememberedBranchOwner(work.ID); !remembered || owner != storeNameOf(t, entry) {
+		t.Fatalf("remembered owner = %q, %v; want %q", owner, remembered, storeNameOf(t, entry))
 	}
 }
 
@@ -55,18 +55,18 @@ func TestRoutedGitManager_ARememberedOwnerWhoseRepositoryMovedToAnotherFileIsFor
 		t.Fatalf("catalog lookup: %v", err)
 	}
 
-	movedName := "moved-" + entry.FileName
-	if err := f.manager.files.Evict(entry.FileName); err != nil {
+	storeName := storeNameOf(t, entry)
+	movedName := "moved-" + storeName
+	if err := f.manager.files.Evict(storeName); err != nil {
 		t.Fatalf("Evict: %v", err)
 	}
-	if err := os.Rename(filepath.Join(f.folder, entry.FileName), filepath.Join(f.folder, movedName)); err != nil {
+	if err := os.Rename(filepath.Join(f.folder, storeName), filepath.Join(f.folder, movedName)); err != nil {
 		t.Fatalf("rename file: %v", err)
 	}
 	if err := f.catalog.Remove(f.ctx, zzz.ID); err != nil {
 		t.Fatalf("catalog remove: %v", err)
 	}
-	moved := entry
-	moved.FileName = movedName
+	moved := entryMovedTo(t, entry, movedName)
 	if err := f.catalog.Register(f.ctx, moved); err != nil {
 		t.Fatalf("catalog register: %v", err)
 	}

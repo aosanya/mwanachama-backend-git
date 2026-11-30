@@ -34,7 +34,7 @@ NewRoutedGitManager(folder string, maxOpen int, s *spec.Spec, catalog Repository
 
 | Part | Is |
 |------|----|
-| `folder` | The folder of `.db` files, one per agency |
+| `folder` | The agency's folder: one folder per repository, plus single-file `.db` repositories until G139 |
 | `maxOpen` | Files kept open at once (`RepoFiles`); at least 1 |
 | `s` | The git spec each file is provisioned from |
 | `catalog` | Where the entries live |
@@ -57,7 +57,7 @@ register the entry and `Create` would then fail on the second `Register`.
 | `routed_git_requests.go` | merge requests, tags, rollback by workflow run |
 | `routed_git_graph.go` | diff, import (refused), keywords, edges, graph, fetch, pushed-branch indexing, blob search |
 | `routed_git_smarthttp.go` | `SmartHTTPHandler` and the `GitManager` assertion |
-| `repository_file_stat.go` | `RepositoryFileAt`, `RepositoryFileInFolder` |
+| `repository_file_stat.go` | `RepositoryFileAt`, `RepositoryFolderAt`, `RepositoryFileInFolder` |
 
 ## How each call finds its file
 

@@ -1,9 +1,15 @@
 # Repository folder (create and delete)
 
 Hub issue G61, decisions 7 and 8 of `2. design/per-repo-sqlite.md`. A
-repository is a `.db` file plus a catalog entry. `RepositoryFolder`
+repository is a place on disk plus a catalog entry. `RepositoryFolder`
 (`repository_folder.go`) creates and deletes the two together, so a caller
 never makes or removes one without the other.
+
+Since G137 the place is a folder holding `repo.db` and the objects files, not
+one `.db` file; see [A repository is a folder](repository-as-folder.md). The
+tables below describe the single-file steps G61 built. Create now makes
+`<id>/repo.db` in a folder of its own and registers a `folder_name` entry; delete
+removes the whole folder; a single-file entry is still deleted as described here.
 
 ## The folder
 

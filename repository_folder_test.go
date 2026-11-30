@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/aosanya/mwanachama-backend-git/models"
@@ -35,6 +34,7 @@ type repositoryFolderFixture struct {
 	folder  string
 	catalog *faultyRepositoryCatalog
 	open    func(path string) (*RepoFile, error)
+	opened  *[]string
 }
 
 func newRepositoryFolderFixture(t *testing.T) repositoryFolderFixture {
@@ -43,12 +43,15 @@ func newRepositoryFolderFixture(t *testing.T) repositoryFolderFixture {
 	if err != nil {
 		t.Fatalf("LoadSpec: %v", err)
 	}
+	opened := &[]string{}
 	return repositoryFolderFixture{
 		folder:  t.TempDir(),
 		catalog: &faultyRepositoryCatalog{MemoryRepositoryCatalog: NewMemoryRepositoryCatalog()},
 		open: func(path string) (*RepoFile, error) {
+			*opened = append(*opened, path)
 			return OpenRepoFile(path, s, nil, nil, nil)
 		},
+		opened: opened,
 	}
 }
 
@@ -56,19 +59,14 @@ func (f repositoryFolderFixture) repositoryFolder(opts ...RepositoryFolderOption
 	return NewRepositoryFolder(f.folder, f.catalog, f.open, opts...)
 }
 
-func (f repositoryFolderFixture) dbFiles(t *testing.T) []string {
+func (f repositoryFolderFixture) folders(t *testing.T) []string {
 	t.Helper()
-	entries, err := os.ReadDir(f.folder)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	var names []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".db") {
-			names = append(names, entry.Name())
-		}
-	}
-	return names
+	return namesIn(t, f.folder, true)
+}
+
+func (f repositoryFolderFixture) looseFiles(t *testing.T) []string {
+	t.Helper()
+	return namesIn(t, f.folder, false)
 }
 
 func (f repositoryFolderFixture) entries(t *testing.T) []RepositoryCatalogEntry {
@@ -93,41 +91,40 @@ func failingRemover(err error) RepositoryFolderOption {
 	return withFileRemover(func(string) error { return err })
 }
 
-func TestRepositoryFolderCreate_MakesTheFileAndOneCatalogEntryForIt(t *testing.T) {
+func TestRepositoryFolderCreate_MakesTheFolderWithRepoDbAndOneCatalogEntryForIt(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	folder := f.repositoryFolder()
 
 	repo := f.create(t, folder, "widgets")
 
-	files := f.dbFiles(t)
-	if len(files) != 1 {
-		t.Fatalf("db files in folder = %v, want exactly one", files)
+	folders := f.folders(t)
+	if len(folders) != 1 {
+		t.Fatalf("folders under the agency folder = %v, want exactly one", folders)
+	}
+	if loose := f.looseFiles(t); len(loose) != 0 {
+		t.Fatalf("files loose in the agency folder = %v, want none", loose)
+	}
+	if inside := namesIn(t, filepath.Join(f.folder, folders[0]), false); len(inside) != 1 || inside[0] != repoDatabaseName {
+		t.Fatalf("files in the repository folder = %v, want only %s", inside, repoDatabaseName)
 	}
 	entries := f.entries(t)
 	if len(entries) != 1 {
 		t.Fatalf("catalog entries = %+v, want exactly one", entries)
 	}
 	entry := entries[0]
-	if entry.FileName != files[0] {
-		t.Fatalf("entry FileName = %q, want the created file %q", entry.FileName, files[0])
+	if folderNameOf(t, entry) != folders[0] {
+		t.Fatalf("entry folder = %q, want the created folder %q", folderNameOf(t, entry), folders[0])
 	}
-	if entry.ID != repo.ID {
-		t.Fatalf("entry ID = %q, want the returned repository ID %q", entry.ID, repo.ID)
+	if entry.ID != repo.ID || entry.Name != "widgets" {
+		t.Fatalf("entry = %+v, want id %s and name widgets", entry, repo.ID)
 	}
-	if entry.Name != "widgets" {
-		t.Fatalf("entry Name = %q, want widgets", entry.Name)
-	}
-	info, err := os.Stat(filepath.Join(f.folder, files[0]))
-	if err != nil {
-		t.Fatalf("Stat: %v", err)
-	}
-	if entry.SizeBytes != info.Size() {
-		t.Fatalf("entry SizeBytes = %d, want the file's size on disk %d", entry.SizeBytes, info.Size())
+	if want := totalBytesOfFiles(t, filepath.Join(f.folder, folders[0])); entry.SizeBytes != want {
+		t.Fatalf("entry SizeBytes = %d, want the total of the files %d", entry.SizeBytes, want)
 	}
 
-	rf, err := f.open(filepath.Join(f.folder, entry.FileName))
+	rf, err := f.open(repositoryDatabaseIn(f.folder, folderNameOf(t, entry)))
 	if err != nil {
-		t.Fatalf("open created file: %v", err)
+		t.Fatalf("open created repo.db: %v", err)
 	}
 	defer rf.Close()
 	repos, err := rf.ListRepositories(context.Background())
@@ -139,7 +136,7 @@ func TestRepositoryFolderCreate_MakesTheFileAndOneCatalogEntryForIt(t *testing.T
 	}
 }
 
-func TestRepositoryFolderCreate_AFailedEntryWriteLeavesNoFileAndNoEntry(t *testing.T) {
+func TestRepositoryFolderCreate_AFailedEntryWriteLeavesNoFolderAndNoEntry(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	registerFailure := errors.New("catalog register failed")
 	f.catalog.registerErr = registerFailure
@@ -149,18 +146,24 @@ func TestRepositoryFolderCreate_AFailedEntryWriteLeavesNoFileAndNoEntry(t *testi
 	if !errors.Is(err, registerFailure) {
 		t.Fatalf("Create = %v, want the register error", err)
 	}
-	if files := f.dbFiles(t); len(files) != 0 {
-		t.Fatalf("db files left behind = %v, want none", files)
+	if len(*f.opened) != 1 || filepath.Base((*f.opened)[0]) != repoDatabaseName || filepath.Dir(filepath.Dir((*f.opened)[0])) != f.folder {
+		t.Fatalf("opened %v, want one repo.db inside a folder of the agency folder", *f.opened)
+	}
+	if folders := f.folders(t); len(folders) != 0 {
+		t.Fatalf("folders left behind = %v, want none", folders)
+	}
+	if loose := f.looseFiles(t); len(loose) != 0 {
+		t.Fatalf("files left behind = %v, want none", loose)
 	}
 	if entries := f.entries(t); len(entries) != 0 {
 		t.Fatalf("catalog entries = %+v, want none", entries)
 	}
 }
 
-func TestRepositoryFolderCreate_AFailedEntryWriteWhoseCleanupAlsoFailsReportsBothErrors(t *testing.T) {
+func TestRepositoryFolderCreate_AFailedEntryWriteWhoseCleanupAlsoFailsReportsBothErrorsAndLeavesTheFolder(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	registerFailure := errors.New("catalog register failed")
-	cleanupFailure := errors.New("file removal failed")
+	cleanupFailure := errors.New("folder removal failed")
 	f.catalog.registerErr = registerFailure
 
 	_, err := f.repositoryFolder(failingRemover(cleanupFailure)).Create(context.Background(), CreateRepoRequest{Name: "widgets"})
@@ -171,35 +174,40 @@ func TestRepositoryFolderCreate_AFailedEntryWriteWhoseCleanupAlsoFailsReportsBot
 	if !errors.Is(err, cleanupFailure) {
 		t.Fatalf("Create = %v, want it to match the cleanup error", err)
 	}
+	if folders := f.folders(t); len(folders) != 1 {
+		t.Fatalf("folders after a failed cleanup = %v, want the one stray folder", folders)
+	}
 	if entries := f.entries(t); len(entries) != 0 {
 		t.Fatalf("catalog entries = %+v, want none", entries)
 	}
 }
 
-func TestRepositoryFolderCreate_ANameAlreadyCataloguedIsRefusedWithoutASecondFile(t *testing.T) {
+func TestRepositoryFolderCreate_ANameAlreadyCataloguedIsRefusedWithoutASecondFolder(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	folder := f.repositoryFolder()
 	f.create(t, folder, "widgets")
-	filesBefore := f.dbFiles(t)
+	foldersBefore := f.folders(t)
 
 	_, err := folder.Create(context.Background(), CreateRepoRequest{Name: "widgets"})
 
 	if !errors.Is(err, ErrRepoAlreadyExists) {
 		t.Fatalf("Create of a catalogued name = %v, want ErrRepoAlreadyExists", err)
 	}
-	filesAfter := f.dbFiles(t)
-	if len(filesAfter) != len(filesBefore) || len(filesAfter) != 1 {
-		t.Fatalf("db files after refusal = %v, want the original %v only", filesAfter, filesBefore)
+	foldersAfter := f.folders(t)
+	if len(foldersAfter) != 1 || len(foldersBefore) != 1 || foldersAfter[0] != foldersBefore[0] {
+		t.Fatalf("folders after refusal = %v, want the original %v only", foldersAfter, foldersBefore)
 	}
 	if entries := f.entries(t); len(entries) != 1 {
 		t.Fatalf("catalog entries = %+v, want the original only", entries)
 	}
 }
 
-func TestRepositoryFolderCreate_AFailedOpenLeavesNoFileAndNoEntry(t *testing.T) {
+func TestRepositoryFolderCreate_AFailedOpenRemovesTheFolderItMadeAndLeavesNoEntry(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	openFailure := errors.New("open failed")
+	openedIn := ""
 	folder := NewRepositoryFolder(f.folder, f.catalog, func(path string) (*RepoFile, error) {
+		openedIn = filepath.Dir(path)
 		return nil, openFailure
 	})
 
@@ -208,48 +216,55 @@ func TestRepositoryFolderCreate_AFailedOpenLeavesNoFileAndNoEntry(t *testing.T) 
 	if !errors.Is(err, openFailure) {
 		t.Fatalf("Create = %v, want the open error", err)
 	}
-	if files := f.dbFiles(t); len(files) != 0 {
-		t.Fatalf("db files left behind = %v, want none", files)
+	if openedIn == f.folder || filepath.Dir(openedIn) != f.folder {
+		t.Fatalf("repo.db opened in %q, want a folder inside %q", openedIn, f.folder)
+	}
+	if folders := f.folders(t); len(folders) != 0 {
+		t.Fatalf("folders left behind = %v, want none", folders)
 	}
 	if entries := f.entries(t); len(entries) != 0 {
 		t.Fatalf("catalog entries = %+v, want none", entries)
 	}
 }
 
-func TestRepositoryFolderDelete_RemovesTheFileAndTheEntry(t *testing.T) {
+func TestRepositoryFolderDelete_RemovesTheWholeFolderAndTheEntry(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	folder := f.repositoryFolder()
 	repo := f.create(t, folder, "widgets")
-	fileName := f.entries(t)[0].FileName
+	folderName := folderNameOf(t, f.entries(t)[0])
+	objectsFile := filepath.Join(f.folder, folderName, "objects-0001.db")
+	if err := os.WriteFile(objectsFile, []byte("sealed"), 0o644); err != nil {
+		t.Fatalf("plant objects file: %v", err)
+	}
 
 	if err := folder.Delete(context.Background(), repo.ID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(f.folder, fileName)); !os.IsNotExist(err) {
-		t.Fatalf("Stat after Delete = %v, want the file gone", err)
+	if _, err := os.Stat(filepath.Join(f.folder, folderName)); !os.IsNotExist(err) {
+		t.Fatalf("Stat of the folder after Delete = %v, want it gone with repo.db and the objects file", err)
 	}
-	if files := f.dbFiles(t); len(files) != 0 {
-		t.Fatalf("db files after Delete = %v, want none", files)
+	if folders := f.folders(t); len(folders) != 0 {
+		t.Fatalf("folders after Delete = %v, want none", folders)
 	}
 	if entries := f.entries(t); len(entries) != 0 {
 		t.Fatalf("catalog entries after Delete = %+v, want none", entries)
 	}
 }
 
-func TestRepositoryFolderDelete_AFailedFileRemovalKeepsTheEntryAndTheFile(t *testing.T) {
+func TestRepositoryFolderDelete_AFailedFolderRemovalKeepsTheEntryAndTheFolder(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
-	removalFailure := errors.New("file removal failed")
+	removalFailure := errors.New("folder removal failed")
 	repo := f.create(t, f.repositoryFolder(), "widgets")
-	fileName := f.entries(t)[0].FileName
+	folderName := folderNameOf(t, f.entries(t)[0])
 
 	err := f.repositoryFolder(failingRemover(removalFailure)).Delete(context.Background(), repo.ID)
 
 	if !errors.Is(err, removalFailure) {
 		t.Fatalf("Delete = %v, want the removal error", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(f.folder, fileName)); statErr != nil {
-		t.Fatalf("Stat after failed Delete = %v, want the file kept", statErr)
+	if _, statErr := os.Stat(repositoryDatabaseIn(f.folder, folderName)); statErr != nil {
+		t.Fatalf("Stat of repo.db after failed Delete = %v, want it kept", statErr)
 	}
 	entries := f.entries(t)
 	if len(entries) != 1 || entries[0].ID != repo.ID {
@@ -261,7 +276,7 @@ func TestRepositoryFolderDelete_AFailedEntryRemovalKeepsTheEntryAndASecondDelete
 	f := newRepositoryFolderFixture(t)
 	folder := f.repositoryFolder()
 	repo := f.create(t, folder, "widgets")
-	fileName := f.entries(t)[0].FileName
+	folderName := folderNameOf(t, f.entries(t)[0])
 	entryRemovalFailure := errors.New("catalog remove failed")
 	f.catalog.removeErr = entryRemovalFailure
 
@@ -270,8 +285,8 @@ func TestRepositoryFolderDelete_AFailedEntryRemovalKeepsTheEntryAndASecondDelete
 	if !errors.Is(err, entryRemovalFailure) {
 		t.Fatalf("Delete = %v, want the entry removal error", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(f.folder, fileName)); !os.IsNotExist(statErr) {
-		t.Fatalf("Stat after failed entry removal = %v, want the file already gone", statErr)
+	if _, statErr := os.Stat(filepath.Join(f.folder, folderName)); !os.IsNotExist(statErr) {
+		t.Fatalf("Stat of the folder after failed entry removal = %v, want it already gone", statErr)
 	}
 	entries := f.entries(t)
 	if len(entries) != 1 || entries[0].ID != repo.ID {
@@ -291,16 +306,15 @@ func TestRepositoryFolderDelete_AnUnknownIDIsRefusedAndTouchesNothing(t *testing
 	f := newRepositoryFolderFixture(t)
 	folder := f.repositoryFolder()
 	repo := f.create(t, folder, "widgets")
-	filesBefore := f.dbFiles(t)
+	folderName := folderNameOf(t, f.entries(t)[0])
 
 	err := folder.Delete(context.Background(), "no-such-repository")
 
 	if !errors.Is(err, ErrRepoNotInitialised) {
 		t.Fatalf("Delete of an unknown id = %v, want ErrRepoNotInitialised", err)
 	}
-	filesAfter := f.dbFiles(t)
-	if len(filesAfter) != 1 || filesAfter[0] != filesBefore[0] {
-		t.Fatalf("db files after refused Delete = %v, want %v", filesAfter, filesBefore)
+	if _, statErr := os.Stat(repositoryDatabaseIn(f.folder, folderName)); statErr != nil {
+		t.Fatalf("Stat of repo.db after refused Delete = %v, want it kept", statErr)
 	}
 	entries := f.entries(t)
 	if len(entries) != 1 || entries[0].ID != repo.ID {
@@ -308,25 +322,25 @@ func TestRepositoryFolderDelete_AnUnknownIDIsRefusedAndTouchesNothing(t *testing
 	}
 }
 
-func TestRepositoryFolderPurge_RemovesTheFileAndTheEntryLikeDelete(t *testing.T) {
+func TestRepositoryFolderPurge_RemovesTheFolderAndTheEntryLikeDelete(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	folder := f.repositoryFolder()
 	repo := f.create(t, folder, "widgets")
-	fileName := f.entries(t)[0].FileName
+	folderName := folderNameOf(t, f.entries(t)[0])
 
 	if err := folder.Purge(context.Background(), repo.ID); err != nil {
 		t.Fatalf("Purge: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(f.folder, fileName)); !os.IsNotExist(err) {
-		t.Fatalf("Stat after Purge = %v, want the file gone", err)
+	if _, err := os.Stat(filepath.Join(f.folder, folderName)); !os.IsNotExist(err) {
+		t.Fatalf("Stat of the folder after Purge = %v, want it gone", err)
 	}
 	if entries := f.entries(t); len(entries) != 0 {
 		t.Fatalf("catalog entries after Purge = %+v, want none", entries)
 	}
 }
 
-func TestRepositoryFolderDelete_LeavesTheOtherRepositorysFileAndEntryIntact(t *testing.T) {
+func TestRepositoryFolderDelete_LeavesTheOtherRepositorysFolderAndEntryIntact(t *testing.T) {
 	f := newRepositoryFolderFixture(t)
 	folder := f.repositoryFolder()
 	doomed := f.create(t, folder, "widgets")
@@ -342,21 +356,21 @@ func TestRepositoryFolderDelete_LeavesTheOtherRepositorysFileAndEntryIntact(t *t
 		t.Fatalf("Delete: %v", err)
 	}
 
-	files := f.dbFiles(t)
-	if len(files) != 1 || files[0] != keptEntry.FileName {
-		t.Fatalf("db files after Delete = %v, want only %q", files, keptEntry.FileName)
+	keptFolder := folderNameOf(t, keptEntry)
+	if folders := f.folders(t); len(folders) != 1 || folders[0] != keptFolder {
+		t.Fatalf("folders after Delete = %v, want only %q", folders, keptFolder)
 	}
 	entries := f.entries(t)
 	if len(entries) != 1 || entries[0].ID != kept.ID || entries[0].Name != "gadgets" {
 		t.Fatalf("catalog entries after Delete = %+v, want only gadgets", entries)
 	}
-	rf, err := f.open(filepath.Join(f.folder, keptEntry.FileName))
+	rf, err := f.open(repositoryDatabaseIn(f.folder, keptFolder))
 	if err != nil {
-		t.Fatalf("open kept file: %v", err)
+		t.Fatalf("open kept repo.db: %v", err)
 	}
 	defer rf.Close()
 	repos, err := rf.ListRepositories(context.Background())
 	if err != nil || len(repos) != 1 || repos[0].ID != kept.ID {
-		t.Fatalf("kept file ListRepositories = %+v (err=%v), want the one repository %s", repos, err, kept.ID)
+		t.Fatalf("kept repo.db ListRepositories = %+v (err=%v), want the one repository %s", repos, err, kept.ID)
 	}
 }

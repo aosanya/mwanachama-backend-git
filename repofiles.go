@@ -1,9 +1,6 @@
 package mwanachamagit
 
-import (
-	"context"
-	"path/filepath"
-)
+import "context"
 
 type RepoFiles struct {
 	folder string
@@ -33,5 +30,5 @@ func (f *RepoFiles) Open() int { return f.cache.Open() }
 func (f *RepoFiles) Close() error { return f.cache.Close() }
 
 func (f *RepoFiles) Evict(fileName string) error {
-	return f.cache.Evict(filepath.Join(f.folder, fileName))
+	return f.cache.Evict(repositoryStorePath(f.folder, fileName))
 }

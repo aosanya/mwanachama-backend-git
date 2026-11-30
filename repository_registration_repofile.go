@@ -14,7 +14,7 @@ func RegistrationCheckFromCatalog(c RepositoryCatalog) RegistrationCheck {
 			return false, err
 		}
 		for _, entry := range entries {
-			if entry.FileName == fileName {
+			if fileName != "" && entry.StoreName() == fileName {
 				return true, nil
 			}
 		}

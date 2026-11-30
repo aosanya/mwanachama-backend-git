@@ -17,11 +17,15 @@ func TestRepositoryFolderPurge_LeavesNothingOfTheRepositoryBehind(t *testing.T) 
 	t.Cleanup(func() { _ = files.Close() })
 	folder := f.repositoryFolder(WithRepoFiles(files))
 	repo := f.create(t, folder, "widgets")
-	fileName := f.entries(t)[0].FileName
-	dbPath := filepath.Join(f.folder, fileName)
-	journalPath := dbPath + "-journal"
+	folderName := folderNameOf(t, f.entries(t)[0])
+	folderPath := filepath.Join(f.folder, folderName)
+	extras := []string{
+		filepath.Join(folderPath, repoDatabaseName+"-journal"),
+		filepath.Join(folderPath, "objects-0001.db"),
+		filepath.Join(folderPath, "objects-0002.db"),
+	}
 
-	err = files.With(ctx, fileName, func(rf *RepoFile) error {
+	err = files.With(ctx, folderName, func(rf *RepoFile) error {
 		branches, err := rf.ListBranches(ctx, repo.ID)
 		if err != nil {
 			return err
@@ -32,8 +36,10 @@ func TestRepositoryFolderPurge_LeavesNothingOfTheRepositoryBehind(t *testing.T) 
 	if err != nil {
 		t.Fatalf("write through the cache: %v", err)
 	}
-	if err := os.WriteFile(journalPath, []byte("left by a crash"), 0o644); err != nil {
-		t.Fatalf("plant journal: %v", err)
+	for _, extra := range extras {
+		if err := os.WriteFile(extra, []byte("left behind"), 0o644); err != nil {
+			t.Fatalf("plant %s: %v", filepath.Base(extra), err)
+		}
 	}
 	if files.Open() != 1 {
 		t.Fatalf("open files before Purge = %d, want 1", files.Open())
@@ -43,11 +49,8 @@ func TestRepositoryFolderPurge_LeavesNothingOfTheRepositoryBehind(t *testing.T) 
 		t.Fatalf("Purge: %v", err)
 	}
 
-	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-		t.Fatalf("Stat of the .db after Purge = %v, want it gone", err)
-	}
-	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
-		t.Fatalf("Stat of the -journal after Purge = %v, want it gone", err)
+	if _, err := os.Stat(folderPath); !os.IsNotExist(err) {
+		t.Fatalf("Stat of the folder after Purge = %v, want it gone", err)
 	}
 	if entries := f.entries(t); len(entries) != 0 {
 		t.Fatalf("catalog entries after Purge = %+v, want none", entries)

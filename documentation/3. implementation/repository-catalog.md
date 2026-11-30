@@ -10,6 +10,10 @@ it. The catalog itself is not in this module.
 `Name` (the repository's), `FileName`, `SizeBytes` and `LastCommitAt`
 (RFC 3339 text).
 
+Since G137 an entry has a sixth field, `FolderName`, and names its place with
+one of `file_name` or `folder_name`; see [A repository is a folder](repository-as-folder.md).
+The text below is the single-file entry.
+
 The stored document has exactly three keys and nothing else:
 
 ```json

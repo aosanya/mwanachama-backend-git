@@ -28,7 +28,7 @@ func (g *RoutedGitManager) repo(ctx context.Context, repoID string) repoFileScop
 		if err != nil {
 			return err
 		}
-		return g.files.With(ctx, entry.FileName, use)
+		return g.files.With(ctx, entry.StoreName(), use)
 	}
 }
 
@@ -40,7 +40,7 @@ func (g *RoutedGitManager) named(ctx context.Context, name string) repoFileScope
 		}
 		for _, entry := range entries {
 			if entry.Name == name {
-				return g.files.With(ctx, entry.FileName, use)
+				return g.files.With(ctx, entry.StoreName(), use)
 			}
 		}
 		return ErrRepoNotInitialised
@@ -56,7 +56,7 @@ func (g *RoutedGitManager) first(ctx context.Context) repoFileScope {
 		if len(entries) == 0 {
 			return ErrRepoNotInitialised
 		}
-		return g.files.With(ctx, entries[0].FileName, use)
+		return g.files.With(ctx, entries[0].StoreName(), use)
 	}
 }
 
@@ -66,7 +66,7 @@ func (g *RoutedGitManager) eachFile(ctx context.Context, use func(entry Reposito
 		return err
 	}
 	for _, entry := range entries {
-		err := g.files.With(ctx, entry.FileName, func(file *RepoFile) error { return use(entry, file) })
+		err := g.files.With(ctx, entry.StoreName(), func(file *RepoFile) error { return use(entry, file) })
 		if errors.Is(err, ErrRepositoryNotRegistered) {
 			continue
 		}
@@ -100,12 +100,12 @@ func (g *RoutedGitManager) locate(ctx context.Context, key string, missing error
 		return err
 	}
 	for _, entry := range entries {
-		found, err := g.attemptIn(ctx, entry.FileName, try)
+		found, err := g.attemptIn(ctx, entry.StoreName(), try)
 		if errors.Is(err, ErrRepositoryNotRegistered) {
 			continue
 		}
 		if found && key != "" {
-			g.owners.remember(key, entry.FileName)
+			g.owners.remember(key, entry.StoreName())
 		}
 		if found || err != nil {
 			return err
