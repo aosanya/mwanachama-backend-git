@@ -10,6 +10,8 @@ Hub issue G144, phase 2b of the 40 MB split ([design](../2.%20design/repository-
 | `objectstore_search.go` | `ObjectStore.SearchText`: one ranked search over every objects file, merged in Go |
 | `objectstore_query.go` | `queryEachBatch`, the batching under `QueryAll`, which lets a statement be built for each batch |
 | `git_blobsearch_folder.go` | `RepositoryFolderSearcher`, the `BlobSearcher` for a repository folder |
+| `git_impl_blobsearch.go` | `SearchBlobs`, which sends a request with a branch to the branch search |
+| `git_blobsearch_head.go` | The search of the files at a branch head, for both storage shapes (G152) |
 
 ## The index
 
@@ -41,14 +43,28 @@ Measured in the tests: a file filled with 1,000,000-byte text objects holds 30 o
 
 1. It turns the query into a match expression with `plainTextMatch`. Text in double quotes is a phrase. Every other word is quoted on its own, and all the terms must be present, as in Postgres `plainto_tsquery`. A term with no letter or digit is dropped. Because every term is quoted, no input can be read as FTS5 syntax: `NEAR(`, `OR`, `*` and an unclosed quote are plain words or nothing. A query with no words gives an empty list.
 2. It opens the objects store of the folder, searches blob objects only, and closes the store. Nothing is held open between searches, so the searcher needs no closing.
-3. `resolveHitPaths` finds the path of each hit.
-4. It gives one result for each path of a hit: the blob row's ID, path, name and extension, with the hit's snippet and score. A hit with no blob row is skipped. The list stops at `limit`. The default limit is 20, the same as Postgres.
+3. `resolveHitPaths` finds the paths of the hits, in batches of 500.
+4. It gives one result for each path: the blob row's ID, path, name and extension, with the snippet and score of the best ranked matching content at that path. A hit with no blob row is skipped. The list stops at `limit` paths. When repeats of a path leave fewer than `limit`, it asks again for twice as many hits, until it has `limit` paths or there are no more hits. The default limit is 20, the same as Postgres.
 
-The `BranchName` of a request does not reach a `BlobSearcher`, so, as with Postgres, every version of every file in the repository is searched.
+### A search with a branch (G152, TD-7303)
 
-### The path of a hit: one function
+`SearchBlobs` with a `BranchName` answers from the files at that branch's head: one result for each matching file, and nothing from older versions, deleted files or other branches. Before, the branch name was ignored, so one path came back once for each matching version (115 results on one real branch for a word that 27 files held).
 
-`resolveHitPaths` is the only place a path is found. It reads the blob rows in `repo.db` by SHA. Deleted rows are skipped. The paths of one SHA come in path order, and for each path the oldest row is used. Phase 9 (G142) moves paths into tree entries. When that lands, this function changes to a tree walk and nothing else changes. When G144 was built, G142's tests were in the tree but its code had not landed, so the blob row is used.
+| Step | What happens |
+|------|--------------|
+| Files | `filesAtNamedBranchHead` finds the repository and the branch by name and reads the head's files with `allBlobsAtCommit`, which also reads history files. A branch that is not there answers `ErrBranchNotFound`, a repository that is not there `ErrRepoNotInitialised`. A branch with no commit gives an empty list. |
+| Repository folder | `searchFiles` ranks only the contents of those files: the FTS statement keeps the objects whose SHA is in the head's list (`textHitsAmongContentsFilter`). Paths come from the head's tree. The limit therefore counts files of the head. |
+| Any other searcher (shared database with Postgres, or one passed in) | `searchEveryRowAndKeep` asks for as many results as there are blob rows, keeps those whose content SHA and path are a file at the head, gives each the ID of the head's row, and cuts to the limit after repeats are removed. This also keeps out the files of other repositories. |
+
+Two files with the same content are two results. The result's ID is the ID `ReadFile` gives for that path. It is empty for a head file that has no blob row at its path, as it is for `ReadFile`.
+
+### A search without a branch
+
+It searches every stored version of every file, so a word that only an older version, a deleted file or another branch holds is still found. In a repository folder each path is listed once (G152). A result can then carry the ID and snippet of an older version, because the best ranked matching content stands for the path. A searcher that is passed in, such as the Postgres one, answers as before: one result for each matching blob row.
+
+### The path of a hit
+
+Without a branch, `resolveHitPaths` is the only place a path is found. It reads the blob rows in `repo.db` by SHA. Deleted rows are skipped. The paths of one SHA come in path order, and for each path the oldest row is used. With a branch the paths come from the head's tree (above).
 
 ## Errors a person sees
 
@@ -58,6 +74,8 @@ The other objects store errors follow the same rule since G148: see [what a call
 
 ## Open points
 
+- **Postgres and the repository name.** `PostgresBlobSearcher` does not filter by repository, so a search without a branch on a shared database covers every repository's blob rows, and one path can come back once for each version and repository. Blob rows carry no repository, so this is not changed here.
+- **Cost of a branch search on a shared database.** Every matching row is ranked and given a snippet before the rows outside the head are dropped.
 - **Older sealed files.** A sealed objects file written before G144 has no `object_fts`, and a search that attaches it fails. Phase 6 (G139) converts repositories and rewrites them. Each such repository needs that rewrite, or an index built once into a copy of the file.
 
 ## Tests
@@ -70,4 +88,6 @@ The other objects store errors follow the same rule since G148: see [what a call
 
 Each was first run against a stub and failed by assertion, not by a missing symbol.
 
-Run: `go test -run 'TestObject(Text|Search)_|TestRepositoryFolderSearch_' .`
+`search_head_test.go` (G152) pins both searches on a repository folder (tool writes, a push, rows moved to a history file) and on a shared database in SQLite; `search_head_postgres_test.go` runs the branch search with the Postgres searcher under the `integration` tag.
+
+Run: `go test -run 'TestObject(Text|Search)_|TestRepositoryFolderSearch_|TestSearchHead_' .`

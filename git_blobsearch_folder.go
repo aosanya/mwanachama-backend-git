@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"unicode"
 
 	"github.com/aosanya/mwanachama-backend-shared/spec"
+
+	"github.com/aosanya/mwanachama-backend-git/models"
 )
 
 const (
@@ -47,36 +50,52 @@ func NewRepositoryFolderSearcher(dir string, s *spec.Spec) (*RepositoryFolderSea
 	return &RepositoryFolderSearcher{dir: dir, blobTable: s.TableFor(o)}, nil
 }
 
+type pathsOfHits func(ctx context.Context, hits []TextHit) (map[string][]blobAtPath, error)
+
 func (r *RepositoryFolderSearcher) Search(ctx context.Context, query string, limit int) ([]BlobSearchResult, error) {
 	if limit <= 0 {
 		limit = defaultBlobSearchLimit
 	}
-	match := plainTextMatch(query)
-	if match == "" {
+	return r.searchPlainText(ctx, textQuery{match: plainTextMatch(query), kind: blobKind}, r.resolveHitPaths, limit)
+}
+
+func (r *RepositoryFolderSearcher) searchFiles(ctx context.Context, query string, files []models.Blob, limit int) ([]BlobSearchResult, error) {
+	paths, contents := pathsByContent(files)
+	known := func(context.Context, []TextHit) (map[string][]blobAtPath, error) { return paths, nil }
+	return r.searchPlainText(ctx, textQuery{match: plainTextMatch(query), kind: blobKind, among: contents}, known, limit)
+}
+
+func (r *RepositoryFolderSearcher) searchPlainText(ctx context.Context, query textQuery, pathsOf pathsOfHits, limit int) ([]BlobSearchResult, error) {
+	if query.match == "" {
 		return []BlobSearchResult{}, nil
 	}
-	results, err := r.search(ctx, match, limit)
+	results, err := r.searchOnePerPath(ctx, query, pathsOf, limit)
 	if err != nil {
 		return nil, fileSearchError{cause: err}
 	}
 	return results, nil
 }
 
-func (r *RepositoryFolderSearcher) search(ctx context.Context, match string, limit int) ([]BlobSearchResult, error) {
+func (r *RepositoryFolderSearcher) searchOnePerPath(ctx context.Context, query textQuery, pathsOf pathsOfHits, limit int) ([]BlobSearchResult, error) {
 	store, err := OpenObjectStore(r.dir)
 	if err != nil {
 		return nil, err
 	}
 	defer store.Close()
-	hits, err := store.searchTextOfKind(match, blobKind, limit)
-	if err != nil || len(hits) == 0 {
-		return []BlobSearchResult{}, err
+	for wanted := limit; ; wanted *= 2 {
+		hits, err := store.searchTextFor(query, wanted)
+		if err != nil || len(hits) == 0 {
+			return []BlobSearchResult{}, err
+		}
+		paths, err := pathsOf(ctx, hits)
+		if err != nil {
+			return nil, err
+		}
+		results := firstResultPerPath(resultsOfHits(hits, paths), limit)
+		if len(results) == limit || len(hits) < wanted {
+			return results, nil
+		}
 	}
-	paths, err := r.resolveHitPaths(ctx, hits)
-	if err != nil {
-		return nil, err
-	}
-	return resultsOfHits(hits, paths, limit), nil
 }
 
 func (r *RepositoryFolderSearcher) resolveHitPaths(ctx context.Context, hits []TextHit) (map[string][]blobAtPath, error) {
@@ -85,11 +104,27 @@ func (r *RepositoryFolderSearcher) resolveHitPaths(ctx context.Context, hits []T
 		return nil, err
 	}
 	defer db.Close()
-	marks := make([]string, 0, len(hits))
-	args := make([]any, 0, len(hits))
+	shas := make([]string, 0, len(hits))
 	for _, hit := range hits {
+		shas = append(shas, hit.SHA)
+	}
+	paths := map[string][]blobAtPath{}
+	for _, chunk := range chunked(shas) {
+		found, err := r.blobRowsBySHA(ctx, db, chunk)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(paths, found)
+	}
+	return paths, nil
+}
+
+func (r *RepositoryFolderSearcher) blobRowsBySHA(ctx context.Context, db *sql.DB, shas []string) (map[string][]blobAtPath, error) {
+	marks := make([]string, 0, len(shas))
+	args := make([]any, 0, len(shas))
+	for _, sha := range shas {
 		marks = append(marks, "?")
-		args = append(args, hit.SHA)
+		args = append(args, sha)
 	}
 	rows, err := db.QueryContext(ctx, fmt.Sprintf(blobRowsBySHAForm, r.blobTable, strings.Join(marks, ",")), args...)
 	if err != nil {
@@ -118,13 +153,10 @@ func groupBlobRowsBySHA(rows *sql.Rows) (map[string][]blobAtPath, error) {
 	return paths, rows.Err()
 }
 
-func resultsOfHits(hits []TextHit, paths map[string][]blobAtPath, limit int) []BlobSearchResult {
+func resultsOfHits(hits []TextHit, paths map[string][]blobAtPath) []BlobSearchResult {
 	results := []BlobSearchResult{}
 	for _, hit := range hits {
 		for _, row := range paths[hit.SHA] {
-			if len(results) == limit {
-				return results
-			}
 			results = append(results, BlobSearchResult{
 				ID: row.id, Path: row.path, Name: row.name, Extension: row.extension,
 				Snippet: hit.Snippet, Score: hit.Score,

@@ -11,7 +11,10 @@ func (m *gitManager) SearchBlobs(ctx context.Context, req SearchBlobsRequest) ([
 	}
 	limit := req.Limit
 	if limit <= 0 {
-		limit = 20
+		limit = defaultBlobSearchLimit
+	}
+	if req.BranchName != "" {
+		return m.searchBranchHead(ctx, req, limit)
 	}
 	return m.searcher.Search(ctx, req.Query, limit)
 }
