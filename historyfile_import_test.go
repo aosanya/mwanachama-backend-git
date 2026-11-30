@@ -12,6 +12,7 @@ const historyLeftOverTree = "left-over-tree"
 
 func historyImportFixture(t *testing.T, tipMessage string) (*historyFixture, ImportRepoRequest) {
 	t.Helper()
+	keepCloneCopiesApart(t)
 	src := newTransportSource(t)
 	transportGit(t, src.WorkingCopy, "checkout", "main")
 	transportCommitLongMessage(t, src.WorkingCopy, "large.txt", "large\n", tipMessage)

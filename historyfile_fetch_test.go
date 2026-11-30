@@ -17,8 +17,14 @@ const (
 	historySparePages       = 20
 )
 
+func keepCloneCopiesApart(t *testing.T) {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+}
+
 func historyFetchFixture(t *testing.T, featureMessage string, prepare ...func(*RepoFile, *gitManager)) (*historyFixture, FetchBranchRequest) {
 	t.Helper()
+	keepCloneCopiesApart(t)
 	src := newTransportSource(t)
 	transportGit(t, src.WorkingCopy, "checkout", "-b", "large", "main")
 	transportCommitLongMessage(t, src.WorkingCopy, "large.txt", "large\n", featureMessage)

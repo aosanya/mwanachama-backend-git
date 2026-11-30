@@ -38,7 +38,7 @@ func (f *historyFixture) commitRowsWithMessage(t *testing.T, message string) int
 	t.Helper()
 	var n int
 	q := fmt.Sprintf("SELECT count(*) FROM main.%s WHERE instr(message, ?) = 1", f.tables.Commits)
-	if err := f.rf.sql.QueryRow(q, strings.TrimSpace(message)+"%").Scan(&n); err != nil {
+	if err := f.rf.sql.QueryRow(q, strings.TrimSpace(message)).Scan(&n); err != nil {
 		t.Fatalf("count commits: %v", err)
 	}
 	return n
