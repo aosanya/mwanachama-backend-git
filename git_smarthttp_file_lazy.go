@@ -3,7 +3,6 @@ package mwanachamagit
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -68,12 +67,12 @@ func (s *lazyStorage) stored(kind gogitplumbing.ObjectType, hash gogitplumbing.H
 		return nil, gogitplumbing.ErrObjectNotFound
 	}
 	if kind == gogitplumbing.AnyObject || kind == gogitplumbing.CommitObject {
-		if obj, err := s.loadSmall(gogitplumbing.CommitObject, s.m.tables.Commits, hash); !errors.Is(err, gogitplumbing.ErrObjectNotFound) {
+		if obj, err := s.loadSmall(gogitplumbing.CommitObject, hash, s.commitBytes); !errors.Is(err, gogitplumbing.ErrObjectNotFound) {
 			return obj, err
 		}
 	}
 	if kind == gogitplumbing.AnyObject || kind == gogitplumbing.TreeObject {
-		if obj, err := s.loadSmall(gogitplumbing.TreeObject, s.m.tables.Trees, hash); !errors.Is(err, gogitplumbing.ErrObjectNotFound) {
+		if obj, err := s.loadSmall(gogitplumbing.TreeObject, hash, s.treeBytes); !errors.Is(err, gogitplumbing.ErrObjectNotFound) {
 			return obj, err
 		}
 	}
@@ -83,24 +82,40 @@ func (s *lazyStorage) stored(kind gogitplumbing.ObjectType, hash gogitplumbing.H
 	return nil, gogitplumbing.ErrObjectNotFound
 }
 
-func (s *lazyStorage) loadSmall(kind gogitplumbing.ObjectType, table string, hash gogitplumbing.Hash) (gogitplumbing.EncodedObject, error) {
+func (s *lazyStorage) commitBytes(hash gogitplumbing.Hash) ([]byte, error) {
+	raw, ok, err := s.m.storedCommitBytes(s.ctx, hash.String())
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, gogitplumbing.ErrObjectNotFound
+	}
+	return raw, nil
+}
+
+func (s *lazyStorage) treeBytes(hash gogitplumbing.Hash) ([]byte, error) {
+	raw, err := s.m.storedTreeBytes(s.ctx, hash.String())
+	if errors.Is(err, errTreeNotStored) || errors.Is(err, ErrContentTampered) {
+		return nil, gogitplumbing.ErrObjectNotFound
+	}
+	return raw, err
+}
+
+func (s *lazyStorage) loadSmall(kind gogitplumbing.ObjectType, hash gogitplumbing.Hash, stored func(gogitplumbing.Hash) ([]byte, error)) (gogitplumbing.EncodedObject, error) {
 	s.mu.Lock()
 	cached, ok := s.small[hash]
 	s.mu.Unlock()
 	if ok && cached.Type() == kind {
 		return cached, nil
 	}
-	var rows []string
-	err := s.m.db.WithContext(s.ctx).Table(table).
-		Where("sha = ? AND data <> ''", hash.String()).Limit(1).Pluck("data", &rows).Error
+	raw, err := stored(hash)
+	if errors.Is(err, gogitplumbing.ErrObjectNotFound) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s %s: %w", kind, shortSHA(hash.String()), err)
 	}
-	if len(rows) == 0 {
-		return nil, gogitplumbing.ErrObjectNotFound
-	}
-	raw, err := base64.StdEncoding.DecodeString(rows[0])
-	if err != nil || gogitplumbing.ComputeHash(kind, raw) != hash {
+	if gogitplumbing.ComputeHash(kind, raw) != hash {
 		return nil, gogitplumbing.ErrObjectNotFound
 	}
 	obj := &gogitplumbing.MemoryObject{}
