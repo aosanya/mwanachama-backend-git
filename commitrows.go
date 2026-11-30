@@ -32,9 +32,14 @@ func chunked(ids []string) [][]string {
 func (m *gitManager) commitLinksOf(ctx context.Context, rows []models.Commit) (map[string]commitLinks, error) {
 	links := make(map[string]commitLinks, len(rows))
 	var commitIDs, treeIDs []string
+	seen := map[string]bool{}
 	for _, r := range rows {
-		commitIDs = append(commitIDs, r.ID)
-		if r.TreeID != "" {
+		if !seen[r.ID] {
+			seen[r.ID] = true
+			commitIDs = append(commitIDs, r.ID)
+		}
+		if r.TreeID != "" && !seen[r.TreeID] {
+			seen[r.TreeID] = true
 			treeIDs = append(treeIDs, r.TreeID)
 		}
 	}

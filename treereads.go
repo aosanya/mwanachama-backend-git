@@ -46,7 +46,7 @@ func (m *gitManager) blobsForFiles(ctx context.Context, files []treeFile) ([]mod
 	for _, chunk := range chunked(shas) {
 		var found []models.Blob
 		err := m.db.WithContext(ctx).Table(m.tables.Blobs).
-			Where("sha IN ? AND NOT deleted", chunk).Order("created_at").Order("id").Find(&found).Error
+			Where("sha IN ? AND NOT deleted", chunk).Order("rowid").Find(&found).Error
 		if err != nil {
 			return nil, fmt.Errorf("files by hash: %w", err)
 		}
