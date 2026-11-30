@@ -135,19 +135,6 @@ func buildNestedTrees(files map[string]plumbing.Hash) (plumbing.Hash, []treeReco
 	return rootHash, records, nil
 }
 
-// WriteFile commits a single file to the specified branch.
-// Each call builds a complete nested git tree that includes all files from
-// the parent commit plus the new file, so the branch accumulates files
-// correctly across successive writes.
-//
-// The entire operation runs inside the [RefLocker] lock so that
-// concurrent writes chain commits onto each other instead of racing the
-// branch ref. Without this, each caller reads the same parent HEAD, builds a
-// sibling commit, and the unsynchronised [gitManager.advanceBranchHead] call
-// leaves the branch pointing at only the last writer's commit.
-//
-// Returns [ErrBranchNotFound] if the branch does not exist.
-// Returns [ErrRepoNotInitialised] if no repository entity exists.
 func (m *gitManager) WriteFile(ctx context.Context, req WriteFileRequest) (models.Commit, error) {
 	return m.commitPathChange(ctx, req, false)
 }
@@ -156,7 +143,7 @@ func (m *gitManager) commitPathChange(ctx context.Context, req WriteFileRequest,
 	var result models.Commit
 	lockErr := m.locker.WithMergeLock(ctx, func() error {
 		return m.writeWithMove(ctx, func() error {
-			c, err := m.writeFileLocked(ctx, req, remove)
+			c, err := m.writeOntoLatestHead(ctx, req, remove)
 			if err != nil {
 				return err
 			}
@@ -168,6 +155,28 @@ func (m *gitManager) commitPathChange(ctx context.Context, req WriteFileRequest,
 		return models.Commit{}, plainWriteError(lockErr)
 	}
 	return result, nil
+}
+
+const writeAttemptsMax = 10
+
+type branchKeptChanging struct{ cause error }
+
+func (branchKeptChanging) Error() string {
+	return "this branch changed while your change was being saved; try again"
+}
+
+func (e branchKeptChanging) Unwrap() error { return e.cause }
+
+func (m *gitManager) writeOntoLatestHead(ctx context.Context, req WriteFileRequest, remove bool) (models.Commit, error) {
+	var err error
+	for attempt := 0; attempt < writeAttemptsMax; attempt++ {
+		var commit models.Commit
+		commit, err = m.writeFileLocked(ctx, req, remove)
+		if !errors.Is(err, ErrMergeConcurrencyConflict) {
+			return commit, err
+		}
+	}
+	return models.Commit{}, branchKeptChanging{cause: err}
 }
 
 type pathChange struct {
@@ -237,7 +246,7 @@ func (m *gitManager) writeFileLocked(ctx context.Context, req WriteFileRequest, 
 		return models.Commit{}, err
 	}
 
-	if _, err := m.advanceBranchHead(ctx, branch.ID, commitRow.ID, ""); err != nil {
+	if _, err := m.moveBranchHeadFrom(ctx, branch.ID, commitRow.ID, branch.HeadCommitID); err != nil {
 		return models.Commit{}, fmt.Errorf("WriteFile: advance branch head: %w", err)
 	}
 	commit := commitRow

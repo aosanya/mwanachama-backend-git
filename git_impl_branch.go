@@ -199,7 +199,7 @@ func (m *gitManager) mergeIntoDefault(ctx context.Context, source, expectedDefau
 		return expectedDefault, nil
 	}
 	if expectedDefault.HeadCommitID == "" {
-		return m.advanceBranchHead(ctx, expectedDefault.ID, source.HeadCommitID, expectedDefault.HeadCommitID)
+		return m.moveBranchHeadFrom(ctx, expectedDefault.ID, source.HeadCommitID, expectedDefault.HeadCommitID)
 	}
 	base, err := m.mergeBase(ctx, expectedDefault.HeadCommitID, source.HeadCommitID)
 	if err != nil {
@@ -344,18 +344,18 @@ func (m *gitManager) defaultBranch(ctx context.Context, repositoryID string) (mo
 	return row, nil
 }
 
-// advanceBranchHead updates a branch's head_commit_id and sha columns to
-// point at newCommitID. The sha is copied from the Commit row so callers can
-// read the branch tip SHA directly off the Branch row without an extra
-// query. Returns the updated Branch.
-//
-// expectedHeadCommitID is a CAS guard: if non-empty, the update only applies
-// when the branch's current head_commit_id still matches it — a single
-// conditional UPDATE, strictly stronger than the old read-then-write check
-// (no window between the read and the write for a concurrent writer to land
-// in). Returns [ErrMergeConcurrencyConflict] if the row didn't match.
-// Pass "" to skip the check (used by IndexPushedBranch).
 func (m *gitManager) advanceBranchHead(ctx context.Context, branchID, newCommitID, expectedHeadCommitID string) (models.Branch, error) {
+	if expectedHeadCommitID == "" {
+		return m.updateBranchHead(ctx, branchID, newCommitID, nil)
+	}
+	return m.moveBranchHeadFrom(ctx, branchID, newCommitID, expectedHeadCommitID)
+}
+
+func (m *gitManager) moveBranchHeadFrom(ctx context.Context, branchID, newCommitID, seenHeadCommitID string) (models.Branch, error) {
+	return m.updateBranchHead(ctx, branchID, newCommitID, &seenHeadCommitID)
+}
+
+func (m *gitManager) updateBranchHead(ctx context.Context, branchID, newCommitID string, onlyFrom *string) (models.Branch, error) {
 	commitRow, err := m.commitByID(ctx, newCommitID)
 	if err != nil {
 		return models.Branch{}, fmt.Errorf("advanceBranchHead: get commit: %w", err)
@@ -371,14 +371,14 @@ func (m *gitManager) advanceBranchHead(ctx context.Context, branchID, newCommitI
 	}
 
 	q := m.db.WithContext(ctx).Table(m.tables.Branches).Where("id = ?", branchID)
-	if expectedHeadCommitID != "" {
-		q = q.Where("head_commit_id = ?", expectedHeadCommitID)
+	if onlyFrom != nil {
+		q = q.Where("COALESCE(head_commit_id, '') = ?", *onlyFrom)
 	}
 	result := q.Updates(updates)
 	if result.Error != nil {
 		return models.Branch{}, fmt.Errorf("advanceBranchHead: update: %w", result.Error)
 	}
-	if expectedHeadCommitID != "" && result.RowsAffected == 0 {
+	if onlyFrom != nil && result.RowsAffected == 0 {
 		return models.Branch{}, ErrMergeConcurrencyConflict
 	}
 
