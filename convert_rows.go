@@ -205,7 +205,27 @@ func (r *convertRun) linkRows() error {
 	if err := r.linkDeletedBranches(); err != nil {
 		return err
 	}
+	if err := r.restoreBlobEncodings(); err != nil {
+		return err
+	}
 	return r.linkBlobRows()
+}
+
+func (r *convertRun) restoreBlobEncodings() error {
+	var rows []models.Blob
+	err := r.old.db.WithContext(r.ctx).Table(r.old.manager.tables.Blobs).
+		Select("sha", "path", "encoding").Where("encoding <> ''").Find(&rows).Error
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		err := r.nm.db.WithContext(r.ctx).Table(r.nm.tables.Blobs).
+			Where("sha = ? AND path = ?", row.SHA, row.Path).Update("encoding", row.Encoding).Error
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *convertRun) linkTags() error {

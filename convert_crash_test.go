@@ -116,8 +116,8 @@ func TestConvertRepositoryFile_AConversionStoppedAfterTheObjectsRegistersNothing
 		}
 	}
 	read, err := rf.ReadFile(context.Background(), branchIDOf(t, branches, "main"), "img/logo.bin")
-	if err != nil || read.Size != int64(len(oldFileBinaryBytes())) {
-		t.Errorf("ReadFile img/logo.bin = size %d, %v, want %d", read.Size, err, len(oldFileBinaryBytes()))
+	if err != nil || read.Size != storedBase64Size(oldFileBinaryBytes()) {
+		t.Errorf("ReadFile img/logo.bin = size %d, %v, want %d", read.Size, err, storedBase64Size(oldFileBinaryBytes()))
 	}
 }
 

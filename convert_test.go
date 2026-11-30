@@ -278,3 +278,51 @@ func TestConvertRepositoryFile_AnEmptyFileIsNeitherAHashFailureNorAStubAndClones
 	}
 	transportGit(t, clone, "fsck", "--full", "--strict")
 }
+
+func TestConvertRepositoryFile_EveryFileReadsBackWithTheSameEncodingSizeAndContentAsInTheOldFile(t *testing.T) {
+	ctx := context.Background()
+	f := buildOldRepositoryFile(t)
+	m, db := openOldFileManager(t, f.path)
+	oldBranches, err := m.ListBranches(ctx, f.repo.ID)
+	if err != nil {
+		t.Fatalf("ListBranches: %v", err)
+	}
+	before := map[string]models.Blob{}
+	for _, branch := range oldBranches {
+		files, err := m.allBlobsAtCommit(ctx, branch.HeadCommitID)
+		if err != nil {
+			t.Fatalf("files of %s: %v", branch.Name, err)
+		}
+		for _, file := range files {
+			blob, err := m.ReadFile(ctx, branch.ID, file.Path)
+			if err != nil {
+				t.Fatalf("old ReadFile %s %s: %v", branch.Name, file.Path, err)
+			}
+			before[branch.Name+":"+file.Path] = blob
+		}
+	}
+	closeOldFileManager(t, db)
+
+	if _, err := convertOldFile(t, f); err != nil {
+		t.Fatalf("ConvertRepositoryFile: %v", err)
+	}
+	rf := openConvertedFolder(t, f, requireFolderEntry(t, f))
+	branches, err := rf.ListBranches(ctx, f.repo.ID)
+	if err != nil {
+		t.Fatalf("ListBranches: %v", err)
+	}
+	if len(before) == 0 {
+		t.Fatal("the old file lists no files")
+	}
+	for key, want := range before {
+		name, path, _ := strings.Cut(key, ":")
+		got, err := rf.ReadFile(ctx, branchIDOf(t, branches, name), path)
+		if err != nil {
+			t.Errorf("ReadFile %s: %v", key, err)
+			continue
+		}
+		if got.Content != want.Content || got.Encoding != want.Encoding || got.Size != want.Size {
+			t.Errorf("%s reads back as encoding %q size %d, want encoding %q size %d with the same content", key, got.Encoding, got.Size, want.Encoding, want.Size)
+		}
+	}
+}

@@ -3,12 +3,15 @@ package mwanachamagit
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aosanya/mwanachama-backend-git/models"
 )
 
 const (
@@ -105,8 +108,25 @@ func TestConvertRepositoryFile_AHundredMegabytesOfFilesSplitIntoObjectsFilesUnde
 		if err != nil {
 			t.Fatalf("ReadFile %s: %v", path, err)
 		}
-		if read.Size != largeOldFileObjectBytes || !bytes.Equal([]byte(read.Content), largeObjectBytes(i)) {
-			t.Errorf("ReadFile %s = %d bytes, want %d identical bytes", path, read.Size, largeOldFileObjectBytes)
+		want := largeObjectBytes(i)
+		if read.Size != storedBase64Size(want) || !bytes.Equal(rawContentOf(t, read), want) {
+			t.Errorf("ReadFile %s = %d bytes, want %d bytes of base64 text of %d identical bytes", path, read.Size, storedBase64Size(want), largeOldFileObjectBytes)
 		}
 	}
+}
+
+func rawContentOf(t *testing.T, blob models.Blob) []byte {
+	t.Helper()
+	if blob.Encoding != encodingBase64 {
+		return []byte(blob.Content)
+	}
+	raw, err := base64.StdEncoding.DecodeString(blob.Content)
+	if err != nil {
+		t.Fatalf("decode %s: %v", blob.Path, err)
+	}
+	return raw
+}
+
+func storedBase64Size(raw []byte) int64 {
+	return int64(base64.StdEncoding.EncodedLen(len(raw)))
 }
