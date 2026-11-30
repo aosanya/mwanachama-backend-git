@@ -404,7 +404,7 @@ func (m *gitManager) ReadFile(ctx context.Context, branchID, path string) (model
 	if err := m.fillBlobContent(&blob); err != nil {
 		return models.Blob{}, fmt.Errorf("ReadFile: %w", err)
 	}
-	if blob.Content == "" {
+	if blob.Content == "" && blob.SHA != emptyBlobSHA {
 		content, encoding, loadErr := m.loadBlobContentFromBareClone(ctx, branch, blob)
 		if loadErr != nil {
 			return models.Blob{}, ErrBlobContentUnavailable

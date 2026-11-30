@@ -41,7 +41,7 @@ A base64 file written through `WriteFile` keeps its behaviour exactly: the git o
 
 | Path | What changed |
 |------|--------------|
-| `ReadFile` | `fillBlobContent`, then the existing stub fallback, then `verifyBlobContent`. The integrity check runs over the bytes from the store, so an altered object is refused with `ErrContentTampered`. |
+| `ReadFile` | `fillBlobContent`, then the existing stub fallback, then `verifyBlobContent`. The integrity check runs over the bytes from the store, so an altered object is refused with `ErrContentTampered`. A row naming the empty blob (`emptyBlobSHA`) has no bytes to fetch, so it skips the stub fallback and reads as an empty file in every kind of repository (hub issue G153, tests in `git_empty_file_test.go`). |
 | Merge (`loadMergeSide`) | `fillBlobContent` before the mergeable-text test. |
 | Graph results (`GetNeighborhood`, `SearchByKeywords`, `QueryGraph`) | `fillBlobContent` on each blob node, so `content` is in the result as before. |
 | Clone and fetch serving (`git_smarthttp_file_lazy.go`) | `blobOnDemand` asks the store for the size; `lazyBlob.Reader` returns the raw bytes through the same hash-checking reader. No base64 decoding. A blob the store lacks is not served, except the empty blob that a row of size 0 names. |
