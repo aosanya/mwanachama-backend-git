@@ -295,10 +295,19 @@ func (m *gitManager) commitRowExists(ctx context.Context, sha string) (bool, err
 
 func (m *gitManager) upsertTreeIdempotent(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, pathPrefix, now string) (string, error) {
 	treeSHA := tree.Hash.String()
-	if existingID, err := m.findRowIDBySHAAndPath(ctx, m.tables.Trees, treeSHA, pathPrefix); err != nil {
+	existingID, err := m.findRowIDBySHAAndPath(ctx, m.tables.Trees, treeSHA, pathPrefix)
+	if err != nil {
 		return "", err
-	} else if existingID != "" {
-		return existingID, nil
+	}
+	if existingID != "" {
+		linked, err := m.treeEntriesAreLinked(ctx, existingID, tree, pathPrefix)
+		if err != nil {
+			return "", err
+		}
+		if linked {
+			return existingID, nil
+		}
+		return existingID, m.linkTreeEntries(ctx, repo, tree, existingID, pathPrefix, now)
 	}
 
 	treeRow := models.Tree{SHA: treeSHA, Path: pathPrefix, CreatedAt: now}
@@ -306,20 +315,69 @@ func (m *gitManager) upsertTreeIdempotent(ctx context.Context, repo *gogit.Repos
 	if err := m.db.WithContext(ctx).Table(m.tables.Trees).Create(&treeRow).Error; err != nil {
 		return "", fmt.Errorf("create tree %s path=%q: %w", shortSHA(treeSHA), pathPrefix, err)
 	}
-	treeID := treeRow.ID
+	return treeRow.ID, m.linkTreeEntries(ctx, repo, tree, treeRow.ID, pathPrefix, now)
+}
 
+type linkedRowKey struct {
+	SHA  string
+	Path string
+}
+
+func (m *gitManager) linkedRowKeys(ctx context.Context, rowTable, linkTable, linkColumn, treeID string) (map[linkedRowKey]bool, error) {
+	var rows []linkedRowKey
+	query := fmt.Sprintf(
+		"SELECT r.sha AS sha, r.path AS path FROM %s r JOIN %s l ON l.%s = r.id WHERE l.tree_id = ?",
+		rowTable, linkTable, linkColumn,
+	)
+	if err := m.db.WithContext(ctx).Raw(query, treeID).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("linked rows of tree %s: %w", shortSHA(treeID), err)
+	}
+	keys := make(map[linkedRowKey]bool, len(rows))
+	for _, row := range rows {
+		keys[row] = true
+	}
+	return keys, nil
+}
+
+func (m *gitManager) treeEntriesAreLinked(ctx context.Context, treeID string, tree *gogitobject.Tree, pathPrefix string) (bool, error) {
+	blobs, err := m.linkedRowKeys(ctx, m.tables.Blobs, m.tables.TreeBlobs, "blob_id", treeID)
+	if err != nil {
+		return false, err
+	}
+	subtrees, err := m.linkedRowKeys(ctx, m.tables.Trees, m.tables.TreeSubtrees, "subtree_id", treeID)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range tree.Entries {
+		key := linkedRowKey{SHA: entry.Hash.String(), Path: joinTreePath(pathPrefix, entry.Name)}
+		linked := subtrees[key]
+		if entry.Mode.IsFile() {
+			linked = blobs[key]
+		}
+		if !linked {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func joinTreePath(pathPrefix, name string) string {
+	if pathPrefix == "" {
+		return name
+	}
+	return pathPrefix + "/" + name
+}
+
+func (m *gitManager) linkTreeEntries(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, treeID, pathPrefix, now string) error {
 	for _, entry := range tree.Entries {
 		if ctx.Err() != nil {
-			return treeID, ctx.Err()
+			return ctx.Err()
 		}
-		entryPath := entry.Name
-		if pathPrefix != "" {
-			entryPath = pathPrefix + "/" + entry.Name
-		}
+		entryPath := joinTreePath(pathPrefix, entry.Name)
 		if entry.Mode.IsFile() {
 			blobID, err := m.upsertBlobIdempotent(ctx, repo, entry, entryPath, now)
 			if err != nil {
-				return treeID, err
+				return err
 			}
 			if err := m.db.WithContext(ctx).Table(m.tables.TreeBlobs).
 				Clauses(clause.OnConflict{DoNothing: true}).
@@ -335,7 +393,7 @@ func (m *gitManager) upsertTreeIdempotent(ctx context.Context, repo *gogit.Repos
 		}
 		subTreeID, err := m.upsertTreeIdempotent(ctx, repo, subTree, entryPath, now)
 		if err != nil {
-			return treeID, err
+			return err
 		}
 		if err := m.db.WithContext(ctx).Table(m.tables.TreeSubtrees).
 			Clauses(clause.OnConflict{DoNothing: true}).
@@ -343,7 +401,7 @@ func (m *gitManager) upsertTreeIdempotent(ctx context.Context, repo *gogit.Repos
 			log.Printf("[push-index] link tree_subtrees path=%q: %v (non-fatal)", entryPath, err)
 		}
 	}
-	return treeID, nil
+	return nil
 }
 
 func (m *gitManager) upsertBlobIdempotent(ctx context.Context, repo *gogit.Repository, entry gogitobject.TreeEntry, fullPath, now string) (string, error) {
