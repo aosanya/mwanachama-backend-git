@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -400,6 +401,19 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 		}
 		return GraphResult{}, fmt.Errorf("QueryGraph: get branch: %w", err)
 	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = queryGraphDefaultLimit
+	}
+	if m.headIndex != nil && branch.HeadCommitID != "" {
+		result, answered, err := m.queryGraphFromHeadFiles(ctx, branch, req, limit)
+		if err != nil {
+			return GraphResult{}, fmt.Errorf("QueryGraph: %w", err)
+		}
+		if answered {
+			return result, nil
+		}
+	}
 	head, err := m.headFilesOf(ctx, branch)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("QueryGraph: %w", err)
@@ -408,46 +422,38 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 	if len(reachable) == 0 {
 		return GraphResult{Nodes: []GraphNode{}, Edges: []GraphEdge{}}, nil
 	}
-
-	limit := req.Limit
-	if limit <= 0 {
-		limit = queryGraphDefaultLimit
+	q := m.graphBlobQuery(ctx, req).Where("b.id IN ?", reachable)
+	if condition, args := graphPathCondition("b.path", req); condition != "" {
+		q = q.Where(condition, args...)
 	}
+	result, err := m.graphAnswer(ctx, q, req, limit, head)
+	if err == nil && branch.IsDefault {
+		m.ensureDefaultHeadFiles(ctx, branch.RepositoryID)
+	}
+	return result, err
+}
 
-	q := m.db.WithContext(ctx).Table(m.tables.Blobs+" AS b").
-		Select(`b.*, COALESCE(MAX(CASE t.signal `+
-			`WHEN 'surface' THEN 1 WHEN 'index' THEN 2 WHEN 'structural' THEN 3 `+
+func (m *gitManager) graphBlobQuery(ctx context.Context, req QueryGraphRequest) *gorm.DB {
+	q := m.db.WithContext(ctx).Table(m.tables.Blobs + " AS b").
+		Select(`b.*, COALESCE(MAX(CASE t.signal ` +
+			`WHEN 'surface' THEN 1 WHEN 'index' THEN 2 WHEN 'structural' THEN 3 ` +
 			`WHEN 'contributor' THEN 4 WHEN 'authority' THEN 5 ELSE 0 END), 0) AS max_layer`).
-		Joins("LEFT JOIN "+m.tables.BlobKeywordTags+" AS t ON "+m.tagMatchesBlob("t")).
-		Where("NOT b.deleted").
-		Where("b.id IN ?", reachable)
-
-	if len(req.FileTypes) > 0 {
-		or := m.db.Session(&gorm.Session{NewDB: true})
-		for _, ft := range req.FileTypes {
-			or = or.Or("b.path LIKE ? ESCAPE '\\'", "%"+escapeLike(ft))
-		}
-		q = q.Where(or)
-	}
-	if len(req.Folders) > 0 {
-		or := m.db.Session(&gorm.Session{NewDB: true})
-		for _, f := range req.Folders {
-			or = or.Or("b.path LIKE ? ESCAPE '\\'", escapeLike(f)+"%")
-		}
-		q = q.Where(or)
-	}
+		Joins("LEFT JOIN " + m.tables.BlobKeywordTags + " AS t ON " + m.tagMatchesBlob("t")).
+		Where("NOT b.deleted")
 	if len(req.KeywordIDs) > 0 {
 		q = q.Where("EXISTS (SELECT 1 FROM "+m.tables.BlobKeywordTags+" k WHERE "+m.tagMatchesBlob("k")+" AND k.keyword_id IN ?)", req.KeywordIDs)
 	}
 	if len(req.Signals) > 0 {
 		q = q.Where("EXISTS (SELECT 1 FROM "+m.tables.BlobKeywordTags+" s WHERE "+m.tagMatchesBlob("s")+" AND s.signal IN ?)", req.Signals)
 	}
+	return q
+}
 
+func (m *gitManager) graphAnswer(ctx context.Context, q *gorm.DB, req QueryGraphRequest, limit int, head headFiles) (GraphResult, error) {
 	var results []blobWithLayer
 	if err := q.Group("b.id").Order("max_layer DESC, b.id").Limit(limit).Find(&results).Error; err != nil {
 		return GraphResult{}, fmt.Errorf("QueryGraph: %w", err)
 	}
-
 	nodeIDs := make(map[string]bool, len(results))
 	nodes := make([]GraphNode, len(results))
 	for i := range results {
@@ -458,14 +464,106 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 	for i, r := range results {
 		nodeIDs[r.ID] = true
 		nodes[i] = GraphNode{ID: r.ID, TypeID: "Blob", Properties: blobProps(r.Blob)}
+		if head.shaByID != nil {
+			head.shaByID[r.ID] = r.SHA
+		}
 	}
-
 	edges, err := m.queryGraphEdges(ctx, nodeIDs, req.Relationships, head)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("QueryGraph: collect edges: %w", err)
 	}
-
 	return GraphResult{Nodes: nodes, Edges: edges}, nil
+}
+
+func (m *gitManager) queryGraphFromHeadFiles(ctx context.Context, branch models.Branch, req QueryGraphRequest, limit int) (GraphResult, bool, error) {
+	files := `SELECT max(f.rowid) FROM head_file h JOIN ` + m.tables.Blobs + ` f
+		ON f.sha = lower(hex(h.blob_sha)) AND f.path = h.path AND f.deleted = false
+		WHERE h.branch_key = (SELECT hb.branch_key FROM head_file_branch hb
+			WHERE hb.branch_id = ? AND hb.no_room = 0 AND hb.head_commit_id = ?)`
+	args := []any{branch.ID, branch.HeadCommitID}
+	if condition, pathArgs := graphPathCondition("h.path", req); condition != "" {
+		files += " AND " + condition
+		args = append(args, pathArgs...)
+	}
+	q := m.graphBlobQuery(ctx, req).Where("b.rowid IN ("+files+" GROUP BY h.path)", args...)
+	head := headFiles{shaByID: map[string]string{}}
+	result, err := m.graphAnswer(ctx, q, req, limit, head)
+	if err != nil || len(result.Nodes) > 0 {
+		return result, err == nil, err
+	}
+	_, fresh, err := m.freshHeadFilesOf(ctx, branch.ID)
+	return result, fresh, err
+}
+
+func graphPathCondition(column string, req QueryGraphRequest) (string, []any) {
+	var conditions []string
+	var args []any
+	if len(req.FileTypes) > 0 {
+		var ors []string
+		for _, ft := range req.FileTypes {
+			ors = append(ors, column+" LIKE ? ESCAPE '\\'")
+			args = append(args, "%"+escapeLike(ft))
+		}
+		conditions = append(conditions, "("+strings.Join(ors, " OR ")+")")
+	}
+	if len(req.Folders) > 0 {
+		if condition, folderArgs := folderCondition(column, req.Folders); condition != "" {
+			conditions = append(conditions, condition)
+			args = append(args, folderArgs...)
+		}
+	}
+	return strings.Join(conditions, " AND "), args
+}
+
+func folderCondition(column string, folders []string) (string, []any) {
+	var kept []string
+	for _, folder := range folders {
+		folded := lowerASCII(folder)
+		if folded == "" {
+			return "", nil
+		}
+		kept = append(kept, folded)
+	}
+	slices.Sort(kept)
+	var ors []string
+	var args []any
+	last := ""
+	for i, prefix := range kept {
+		if i > 0 && strings.HasPrefix(prefix, last) {
+			continue
+		}
+		last = prefix
+		if upper, bounded := prefixUpperBound(prefix); bounded {
+			ors = append(ors, "(lower("+column+") >= ? AND lower("+column+") < ?)")
+			args = append(args, prefix, upper)
+			continue
+		}
+		ors = append(ors, "lower("+column+") >= ?")
+		args = append(args, prefix)
+	}
+	return "(" + strings.Join(ors, " OR ") + ")", args
+}
+
+func lowerASCII(s string) string {
+	out := []byte(s)
+	for i, c := range out {
+		if c >= 'A' && c <= 'Z' {
+			out[i] = c + 'a' - 'A'
+		}
+	}
+	return string(out)
+}
+
+func prefixUpperBound(prefix string) (string, bool) {
+	bound := []byte(prefix)
+	for len(bound) > 0 && bound[len(bound)-1] == 0xFF {
+		bound = bound[:len(bound)-1]
+	}
+	if len(bound) == 0 {
+		return "", false
+	}
+	bound[len(bound)-1]++
+	return string(bound), true
 }
 
 func (m *gitManager) queryGraphEdges(ctx context.Context, nodeIDs map[string]bool, rel []string, head headFiles) ([]GraphEdge, error) {

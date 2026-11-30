@@ -261,6 +261,12 @@ A wrong row under a matching head cannot be detected. The tests compare the tabl
 
 Acceptance (TD-7088): in a repository of 20,000 files, a folder filter on a fresh branch opens no tree.
 
+### As built
+
+`QueryGraph` (`git_impl_graph.go`) runs `queryGraphFromHeadFiles` first on a repository folder. The blob rows of the files come from a subquery on `head_file` joined to the blob rows on content and path, grouped by path, taking the highest row number (the newest row, as `blobsForFiles` does). The subquery also names the freshness test, so a branch that is not fresh matches no row. An empty answer is then checked once with `freshHeadFilesOf`; if the branch is not fresh, the query goes on to today's path, which reads the head files and filters their blob rows. A query on the default branch that took today's path asks for a rebuild of the default branch afterwards.
+
+Both paths build their folder and suffix conditions with `graphPathCondition`. A folder is the range of section 2 on `lower(path)`, and prefixes that start with another prefix are dropped; a suffix stays a `LIKE`. The reference edges need only the content hash of each returned blob, so the fresh path reads no tree for them. `head_file_graph_test.go` holds the count of tree opens, the equality of the two paths and the case-blind folders.
+
 ## 8. What a person sees
 
 Decision D-35: no push, API or tool answer names `repo.db`, objects, history files, size limits, segments, ATTACH, conversion or folder paths.
