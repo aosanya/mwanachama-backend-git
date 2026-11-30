@@ -350,8 +350,32 @@ func (m *gitManager) linkedRowKeys(ctx context.Context, rowTable, linkTable, lin
 	return keys, nil
 }
 
+func (m *gitManager) blobKeysOfTree(ctx context.Context, treeID string, tree *gogitobject.Tree) (map[linkedRowKey]bool, error) {
+	if !m.treesAsEntries() {
+		return m.linkedRowKeys(ctx, m.tables.Blobs, m.tables.TreeBlobs, "blob_id", treeID)
+	}
+	var shas []string
+	for _, entry := range tree.Entries {
+		if entry.Mode.IsFile() {
+			shas = append(shas, entry.Hash.String())
+		}
+	}
+	keys := map[linkedRowKey]bool{}
+	for _, chunk := range chunked(shas) {
+		var rows []linkedRowKey
+		if err := m.db.WithContext(ctx).Table(m.tables.Blobs).Select("sha", "path").
+			Where("sha IN ? AND NOT deleted", chunk).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("blob rows of tree %s: %w", shortSHA(treeID), err)
+		}
+		for _, row := range rows {
+			keys[row] = true
+		}
+	}
+	return keys, nil
+}
+
 func (m *gitManager) treeEntriesAreLinked(ctx context.Context, treeID string, tree *gogitobject.Tree, pathPrefix string) (bool, error) {
-	blobs, err := m.linkedRowKeys(ctx, m.tables.Blobs, m.tables.TreeBlobs, "blob_id", treeID)
+	blobs, err := m.blobKeysOfTree(ctx, treeID, tree)
 	if err != nil {
 		return false, err
 	}
@@ -390,10 +414,12 @@ func (m *gitManager) linkTreeEntries(ctx context.Context, repo *gogit.Repository
 			if err != nil {
 				return err
 			}
-			if err := m.db.WithContext(ctx).Table(m.tables.TreeBlobs).
-				Clauses(clause.OnConflict{DoNothing: true}).
-				Create(&models.TreeBlob{TreeID: treeID, BlobID: blobID}).Error; err != nil {
-				log.Printf("[push-index] link tree_blobs path=%q: %v (non-fatal)", entryPath, err)
+			if !m.treesAsEntries() {
+				if err := m.db.WithContext(ctx).Table(m.tables.TreeBlobs).
+					Clauses(clause.OnConflict{DoNothing: true}).
+					Create(&models.TreeBlob{TreeID: treeID, BlobID: blobID}).Error; err != nil {
+					log.Printf("[push-index] link tree_blobs path=%q: %v (non-fatal)", entryPath, err)
+				}
 			}
 			continue
 		}

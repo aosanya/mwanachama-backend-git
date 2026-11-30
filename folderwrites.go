@@ -5,9 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
-
-	"gorm.io/gorm/clause"
 
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -147,42 +144,10 @@ func (m *gitManager) commitFolderChange(ctx context.Context, change pathChange) 
 	if err != nil {
 		return models.Commit{}, fmt.Errorf("WriteFile: %w", err)
 	}
-	if err := m.linkRootToEveryFile(ctx, rootID, rootSHA); err != nil {
-		return models.Commit{}, fmt.Errorf("WriteFile: %w", err)
-	}
 	return row, nil
 }
 
-func (m *gitManager) linkRootToEveryFile(ctx context.Context, rootID, rootSHA string) error {
-	files, err := m.filesUnder(ctx, rootSHA)
-	if err != nil {
-		return err
-	}
-	blobs, err := m.blobsForFiles(ctx, files)
-	if err != nil {
-		return err
-	}
-	m.linkRootToBlobs(ctx, rootID, blobs)
-	return nil
-}
-
-func (m *gitManager) linkRootToBlobs(ctx context.Context, rootID string, blobs []models.Blob) {
-	links := make([]models.TreeBlob, 0, len(blobs))
-	for _, b := range blobs {
-		if b.ID != "" {
-			links = append(links, models.TreeBlob{TreeID: rootID, BlobID: b.ID})
-		}
-	}
-	if len(links) == 0 {
-		return
-	}
-	if err := m.db.WithContext(ctx).Table(m.tables.TreeBlobs).
-		Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&links, 200).Error; err != nil {
-		log.Printf("link tree_blobs of tree %s: %v (non-fatal)", rootID, err)
-	}
-}
-
-func (m *gitManager) storeFolderCommit(ctx context.Context, files map[string]plumbing.Hash, commit *object.Commit, row models.Commit, parentIDs, blobIDs []string) (models.Commit, error) {
+func (m *gitManager) storeFolderCommit(ctx context.Context, files map[string]plumbing.Hash, commit *object.Commit, row models.Commit, parentIDs, _ []string) (models.Commit, error) {
 	rootID, rootSHA, err := m.storeTreesOfFiles(ctx, files)
 	if err != nil {
 		return models.Commit{}, err
@@ -193,10 +158,5 @@ func (m *gitManager) storeFolderCommit(ctx context.Context, files map[string]plu
 	if err != nil {
 		return models.Commit{}, err
 	}
-	blobs := make([]models.Blob, len(blobIDs))
-	for i, id := range blobIDs {
-		blobs[i].ID = id
-	}
-	m.linkRootToBlobs(ctx, rootID, blobs)
 	return stored, nil
 }

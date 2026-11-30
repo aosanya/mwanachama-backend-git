@@ -129,8 +129,8 @@ type edgeShape struct {
 	label          string
 }
 
-func NeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, error) {
-	shapes := []edgeShape{
+func neighborhoodShapes(t tableSet) []edgeShape {
+	return []edgeShape{
 		{t.Branches, "repository_id", "id", "has_branch"},
 		{t.Tags, "repository_id", "id", "has_tag"},
 		{t.Commits, "repository_id", "id", "has_commit"},
@@ -146,8 +146,24 @@ func NeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, e
 		{t.BlobKeywordTags, "blob_id", "keyword_id", "tagged_with"},
 		{t.Keywords, "parent_id", "id", "has_child"},
 	}
+}
 
-	edges, err := edgesOfShapes(db, shapes, frontier)
+func shapesWithout(shapes []edgeShape, tables ...string) []edgeShape {
+	kept := make([]edgeShape, 0, len(shapes))
+	for _, s := range shapes {
+		skip := false
+		for _, table := range tables {
+			skip = skip || s.table == table
+		}
+		if !skip {
+			kept = append(kept, s)
+		}
+	}
+	return kept
+}
+
+func NeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, error) {
+	edges, err := edgesOfShapes(db, neighborhoodShapes(t), frontier)
 	if err != nil {
 		return nil, err
 	}
@@ -162,14 +178,26 @@ func NeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, e
 	return edges, nil
 }
 
+func folderNeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, error) {
+	return edgesOfShapes(db, shapesWithout(neighborhoodShapes(t), t.TreeBlobs, t.BlobKeywordTags), frontier)
+}
+
 func historyNeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, error) {
-	return edgesOfShapes(db, []edgeShape{
+	return edgesOfShapes(db, historyShapes(t), frontier)
+}
+
+func folderHistoryNeighborhoodEdges(db *gorm.DB, t tableSet, frontier []string) ([]RawEdge, error) {
+	return edgesOfShapes(db, shapesWithout(historyShapes(t), t.TreeBlobs), frontier)
+}
+
+func historyShapes(t tableSet) []edgeShape {
+	return []edgeShape{
 		{t.Commits, "repository_id", "id", "has_commit"},
 		{t.Commits, "id", "tree_id", "has_tree"},
 		{t.CommitParents, "commit_id", "parent_id", "has_parent"},
 		{t.TreeBlobs, "tree_id", "blob_id", "has_blob"},
 		{t.TreeSubtrees, "tree_id", "subtree_id", "has_subtree"},
-	}, frontier)
+	}
 }
 
 func edgesOfShapes(db *gorm.DB, shapes []edgeShape, frontier []string) ([]RawEdge, error) {

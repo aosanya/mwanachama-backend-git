@@ -321,10 +321,6 @@ func (m *gitManager) walkCommitsOnly(ctx context.Context, repo *gogit.Repository
 	return m.linkCommitParents(ctx, rows, parentSHAs)
 }
 
-// upsertTreeMetadataWithEdges creates a Tree row and its Blob children
-// (metadata only, no content) and wires tree_blobs/tree_subtrees rows so that
-// allBlobsAtCommit can traverse them. Returns the row ID of the created tree.
-// Recursive for subdirectories.
 func (m *gitManager) upsertTreeMetadataWithEdges(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, pathPrefix, now string) (string, error) {
 	treeID, err := m.fetchedTreeRowID(ctx, repo, tree, pathPrefix, now)
 	if err != nil {
@@ -346,7 +342,7 @@ func (m *gitManager) upsertTreeMetadataWithEdges(ctx context.Context, repo *gogi
 			if err != nil {
 				return treeID, err
 			}
-			if blobID != "" {
+			if blobID != "" && !m.treesAsEntries() {
 				if err := m.db.WithContext(ctx).Table(m.tables.TreeBlobs).
 					Clauses(clause.OnConflict{DoNothing: true}).
 					Create(&models.TreeBlob{TreeID: treeID, BlobID: blobID}).Error; err != nil {
@@ -356,8 +352,6 @@ func (m *gitManager) upsertTreeMetadataWithEdges(ctx context.Context, repo *gogi
 		} else {
 			subTree, err := repo.TreeObject(entry.Hash)
 			if err != nil {
-				// Subtree has no raw data (import-job metadata-only entity) —
-				// skip recursive walk; it will be deepened by a later fetch.
 				log.Printf("[upsertTree] SKIP subtree path=%q sha=%s: TreeObject err=%v", entryPath, entry.Hash.String()[:8], err)
 				continue
 			}

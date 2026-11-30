@@ -7,8 +7,9 @@ and blob-keyword-tag table, so any caller holding one branch of their own could
 read every repository's file content.
 
 Both now read the set of blobs in the tree of the branch's head commit
-(`blobIDsOnBranch`, built on `allBlobsAtCommit`, the same walk the doc-edge
-lifecycle uses) and restrict their results to it:
+(`headFilesOf`, see
+[trees and commits](../3.%20implementation/trees-and-commits.md)) and restrict
+their results to it:
 
 - `QueryGraph` adds `b.id IN <that set>` to its query before the file-type,
   folder, keyword and signal filters. A branch with no head commit answers an
@@ -37,7 +38,7 @@ holding any branch could read another repository's file by guessing its name
 (`secrets.txt`, `.env`), with no id at all.
 
 The fallback now looks the path up only among the blobs at the named branch's
-head commit, the same `allBlobsAtCommit` set as above. A path the branch does
+head commit, the same `headFilesOf` set as above. A path the branch does
 not hold, or a branch with no head commit, answers `ErrEntityNotFound` (404),
 exactly as a path nobody holds.
 
@@ -59,7 +60,7 @@ repository's own content at the named branch's current head.
 
 - the commits of the branch's repository (`repository_id`), and its head commit;
 - the head commit's root tree and every subtree beneath it;
-- the blobs at the head commit (`allBlobsAtCommit`, the same set as above);
+- the blobs at the head commit (`headFilesOf`, the same set as above);
 - the keyword taxonomy, which is not repository data.
 
 `GetNeighborhood` answers `ErrEntityNotFound` (404) when the resolved start is

@@ -342,8 +342,12 @@ func (m *gitManager) resolveNodeType(ctx context.Context, id string) (string, bo
 	return "", false, nil
 }
 
-func (m *gitManager) neighborhoodEdges(ctx context.Context, frontier []string) ([]RawEdge, error) {
-	edges, err := NeighborhoodEdges(m.db.WithContext(ctx), m.tables, frontier)
+func (m *gitManager) neighborhoodEdges(ctx context.Context, frontier []string, head headFiles) ([]RawEdge, error) {
+	main, history := NeighborhoodEdges, historyNeighborhoodEdges
+	if m.readsByWalking() {
+		main, history = folderNeighborhoodEdges, folderHistoryNeighborhoodEdges
+	}
+	edges, err := main(m.db.WithContext(ctx), m.tables, frontier)
 	if err != nil {
 		return nil, err
 	}
@@ -352,11 +356,18 @@ func (m *gitManager) neighborhoodEdges(ctx context.Context, frontier []string) (
 		return nil, err
 	}
 	for _, db := range dbs {
-		more, err := historyNeighborhoodEdges(db, m.tables, frontier)
+		more, err := history(db, m.tables, frontier)
 		if err != nil {
 			return nil, err
 		}
 		edges = append(edges, more...)
 	}
-	return edges, nil
+	if !m.readsByWalking() {
+		return edges, nil
+	}
+	contentEdges, err := m.headBlobEdges(ctx, frontier, head)
+	if err != nil {
+		return nil, err
+	}
+	return append(edges, contentEdges...), nil
 }

@@ -1,20 +1,3 @@
-// git_impl_graph.go implements the graph query methods on [gitManager]:
-//
-//   - [GitManager.GetNeighborhood] — bounded subgraph traversal (depth 1-3,
-//     100-node hard cap) over the closed catalogue of relationship
-//     shapes the flattened schema can express (see NeighborhoodEdges).
-//
-//   - [GitManager.SearchByKeywords] — keyword-driven Blob discovery with
-//     optional taxonomy cascade and AND/OR match modes.
-//
-//   - [GitManager.QueryGraph] — multi-filter, signal-sorted Blob graph query.
-//
-// These three methods are the ones most affected by the entitygraph->GORM
-// migration: entitygraph's generic, any-type/any-direction relationships
-// table is gone, replaced by an enumerated set of typed FK columns and join
-// tables. See this repo's CLAUDE.md for what that costs (no generic "walk
-// any edge from any entity" capability survives) and what stays possible
-// (every edge shape declared in the old schema.go is still traversable).
 package mwanachamagit
 
 import (
@@ -30,10 +13,7 @@ import (
 
 const queryGraphDefaultLimit = 50
 
-// neighborhoodMaxNodes is the hard cap on vertices returned by GetNeighborhood.
 const neighborhoodMaxNodes = 100
-
-// ── GetNeighborhood ───────────────────────────────────────────────────────────
 
 func (m *gitManager) GetNeighborhood(ctx context.Context, branchID, entityID string, depth int) (GraphResult, error) {
 	branch, err := m.GetBranch(ctx, branchID)
@@ -46,12 +26,17 @@ func (m *gitManager) GetNeighborhood(ctx context.Context, branchID, entityID str
 
 	depth = clampDepth(depth)
 
-	resolvedID, err := m.resolveEntityID(ctx, branch, entityID)
+	head, err := m.headFilesOf(ctx, branch)
+	if err != nil {
+		return GraphResult{}, fmt.Errorf("GetNeighborhood %s: head files: %w", entityID, err)
+	}
+
+	resolvedID, err := m.resolveEntityID(ctx, head, entityID)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("GetNeighborhood %s: resolve entity: %w", entityID, err)
 	}
 
-	allowed, err := m.nodesAtBranchHead(ctx, branch)
+	allowed, err := m.nodesAtBranchHead(ctx, branch, &head)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("GetNeighborhood %s: scope: %w", entityID, err)
 	}
@@ -59,7 +44,7 @@ func (m *gitManager) GetNeighborhood(ctx context.Context, branchID, entityID str
 		return GraphResult{}, fmt.Errorf("GetNeighborhood %s: resolve entity: %w", entityID, ErrEntityNotFound)
 	}
 
-	order, edges, err := m.traverseNeighborhood(ctx, resolvedID, depth, allowed)
+	order, edges, err := m.traverseNeighborhood(ctx, resolvedID, depth, allowed, head)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("GetNeighborhood %s: traverse: %w", entityID, err)
 	}
@@ -72,7 +57,7 @@ func (m *gitManager) GetNeighborhood(ctx context.Context, branchID, entityID str
 	return buildGraphResult(nodes, edges, neighborhoodMaxNodes), nil
 }
 
-func (m *gitManager) traverseNeighborhood(ctx context.Context, startID string, depth int, allowed map[string]bool) ([]string, []GraphEdge, error) {
+func (m *gitManager) traverseNeighborhood(ctx context.Context, startID string, depth int, allowed map[string]bool, head headFiles) ([]string, []GraphEdge, error) {
 	visited := map[string]bool{startID: true}
 	order := []string{startID}
 	seenEdges := map[string]bool{}
@@ -80,7 +65,7 @@ func (m *gitManager) traverseNeighborhood(ctx context.Context, startID string, d
 	frontier := []string{startID}
 
 	for level := 0; level < depth && len(frontier) > 0 && len(visited) < neighborhoodMaxNodes; level++ {
-		rawEdges, err := m.neighborhoodEdges(ctx, frontier)
+		rawEdges, err := m.neighborhoodEdges(ctx, frontier, head)
 		if err != nil {
 			return nil, nil, fmt.Errorf("traverseNeighborhood: level %d: %w", level, err)
 		}
@@ -106,20 +91,13 @@ func (m *gitManager) traverseNeighborhood(ctx context.Context, startID string, d
 	return order, edges, nil
 }
 
-func (m *gitManager) resolveEntityID(ctx context.Context, branch models.Branch, entityID string) (string, error) {
+func (m *gitManager) resolveEntityID(ctx context.Context, head headFiles, entityID string) (string, error) {
 	if _, found, err := m.resolveNodeType(ctx, entityID); err != nil {
 		return "", err
 	} else if found {
 		return entityID, nil
 	}
-	if branch.HeadCommitID == "" {
-		return "", ErrEntityNotFound
-	}
-	blobs, err := m.allBlobsAtCommit(ctx, branch.HeadCommitID)
-	if err != nil {
-		return "", fmt.Errorf("resolveEntityID: blobs on branch %s: %w", branch.ID, err)
-	}
-	for _, b := range blobs {
+	for _, b := range head.blobs {
 		if b.Path == entityID {
 			return b.ID, nil
 		}
@@ -127,7 +105,6 @@ func (m *gitManager) resolveEntityID(ctx context.Context, branch models.Branch, 
 	return "", ErrEntityNotFound
 }
 
-// clampDepth enforces the range [1, 3] for traversal depth.
 func clampDepth(d int) int {
 	if d < 1 {
 		return 1
@@ -138,8 +115,6 @@ func clampDepth(d int) int {
 	return d
 }
 
-// buildGraphResult applies the node cap and drops edges whose endpoints fall
-// outside it.
 func buildGraphResult(nodes []GraphNode, edges []GraphEdge, cap int) GraphResult {
 	if len(nodes) > cap {
 		nodes = nodes[:cap]
@@ -157,10 +132,6 @@ func buildGraphResult(nodes []GraphNode, edges []GraphEdge, cap int) GraphResult
 	return GraphResult{Nodes: nodes, Edges: filtered}
 }
 
-// hydrateNodes fetches full row data for ids across all eight node tables and
-// returns them as [GraphNode]s in the same order as ids — a row missing by
-// the time hydration runs (e.g. deleted between the edge scan and here) is
-// silently dropped, matching the entitygraph-era race behavior.
 func (m *gitManager) hydrateNodes(ctx context.Context, ids []string) ([]GraphNode, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -263,16 +234,12 @@ func (m *gitManager) hydrateNodes(ctx context.Context, ids []string) ([]GraphNod
 	return out, nil
 }
 
-// blobProps builds the property map for a Blob row, matching the
-// entitygraph-era JSONB key set.
 func blobProps(r models.Blob) map[string]any {
 	return map[string]any{
 		"sha": r.SHA, "path": r.Path, "name": r.Name, "extension": r.Extension,
 		"size": r.Size, "encoding": r.Encoding, "content": r.Content, "created_at": r.CreatedAt,
 	}
 }
-
-// ── SearchByKeywords ──────────────────────────────────────────────────────────
 
 func (m *gitManager) SearchByKeywords(ctx context.Context, req SearchByKeywordsRequest) (GraphResult, error) {
 	branch, err := m.GetBranch(ctx, req.BranchID)
@@ -282,12 +249,12 @@ func (m *gitManager) SearchByKeywords(ctx context.Context, req SearchByKeywordsR
 		}
 		return GraphResult{}, fmt.Errorf("SearchByKeywords: get branch %s: %w", req.BranchID, err)
 	}
-	reachable, err := m.blobIDsOnBranch(ctx, branch)
+	head, err := m.headFilesOf(ctx, branch)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("SearchByKeywords: %w", err)
 	}
-	onBranch := make(map[string]bool, len(reachable))
-	for _, id := range reachable {
+	onBranch := make(map[string]bool, len(head.shaByID))
+	for _, id := range head.blobIDs() {
 		onBranch[id] = true
 	}
 
@@ -302,7 +269,7 @@ func (m *gitManager) SearchByKeywords(ctx context.Context, req SearchByKeywordsR
 
 	taggedPerSet := make([]map[string]bool, len(req.Keywords))
 	for i, kwID := range req.Keywords {
-		set, err := m.taggedBlobsForKeyword(ctx, kwID, req.Cascade)
+		set, err := m.taggedBlobsForKeyword(ctx, kwID, req.Cascade, head)
 		if err != nil {
 			return GraphResult{}, fmt.Errorf("SearchByKeywords: expand keyword %s: %w", kwID, err)
 		}
@@ -339,7 +306,7 @@ func (m *gitManager) SearchByKeywords(ctx context.Context, req SearchByKeywordsR
 		nodes[i] = GraphNode{ID: r.ID, TypeID: "Blob", Properties: blobProps(r)}
 	}
 
-	edges, err := m.edgesBetweenBlobs(ctx, matchedIDs)
+	edges, err := m.edgesBetweenBlobs(ctx, matchedIDs, head)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("SearchByKeywords: edges between results: %w", err)
 	}
@@ -347,11 +314,7 @@ func (m *gitManager) SearchByKeywords(ctx context.Context, req SearchByKeywordsR
 	return GraphResult{Nodes: nodes, Edges: edges}, nil
 }
 
-// taggedBlobsForKeyword returns the set of blob IDs tagged with kwID (and, if
-// cascade, any of its descendants). The cascade expansion is a recursive CTE
-// ([KeywordDescendantIDs]) replacing the old collectDescendants
-// Go-side recursive walk.
-func (m *gitManager) taggedBlobsForKeyword(ctx context.Context, kwID string, cascade bool) (map[string]bool, error) {
+func (m *gitManager) taggedBlobsForKeyword(ctx context.Context, kwID string, cascade bool, head headFiles) (map[string]bool, error) {
 	kwIDs := []string{kwID}
 	if cascade {
 		descendants, err := KeywordDescendantIDs(m.db.WithContext(ctx), m.tables, kwID)
@@ -365,16 +328,13 @@ func (m *gitManager) taggedBlobsForKeyword(ctx context.Context, kwID string, cas
 		Where("keyword_id IN ?", kwIDs).Distinct().Pluck("blob_id", &blobIDs).Error; err != nil {
 		return nil, err
 	}
-	set := make(map[string]bool, len(blobIDs))
-	for _, id := range blobIDs {
-		set[id] = true
-	}
-	return set, nil
+	return m.headBlobsSharingContent(ctx, head, blobIDs)
 }
 
-// edgesBetweenBlobs returns every blob_references row whose endpoints are
-// both in ids.
-func (m *gitManager) edgesBetweenBlobs(ctx context.Context, ids map[string]bool) ([]GraphEdge, error) {
+func (m *gitManager) edgesBetweenBlobs(ctx context.Context, ids map[string]bool, head headFiles) ([]GraphEdge, error) {
+	if m.readsByWalking() {
+		return m.headReferenceEdges(ctx, ids, nil, head)
+	}
 	idList := make([]string, 0, len(ids))
 	for id := range ids {
 		idList = append(idList, id)
@@ -391,9 +351,6 @@ func (m *gitManager) edgesBetweenBlobs(ctx context.Context, ids map[string]bool)
 	return edges, nil
 }
 
-// ── Set helpers ───────────────────────────────────────────────────────────────
-
-// unionSets returns the union of all sets in the slice.
 func unionSets(sets []map[string]bool) map[string]bool {
 	result := make(map[string]bool)
 	for _, s := range sets {
@@ -404,8 +361,6 @@ func unionSets(sets []map[string]bool) map[string]bool {
 	return result
 }
 
-// intersectSets returns the intersection of all sets in the slice.
-// An empty slice returns an empty map.
 func intersectSets(sets []map[string]bool) map[string]bool {
 	if len(sets) == 0 {
 		return map[string]bool{}
@@ -432,10 +387,6 @@ func intersectSets(sets []map[string]bool) map[string]bool {
 	return result
 }
 
-// ── QueryGraph ────────────────────────────────────────────────────────────────
-
-// blobWithLayer is the destination shape for QueryGraph's aggregate query —
-// a Blob row plus its computed max signal layer.
 type blobWithLayer struct {
 	models.Blob
 	MaxLayer int
@@ -449,10 +400,11 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 		}
 		return GraphResult{}, fmt.Errorf("QueryGraph: get branch: %w", err)
 	}
-	reachable, err := m.blobIDsOnBranch(ctx, branch)
+	head, err := m.headFilesOf(ctx, branch)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("QueryGraph: %w", err)
 	}
+	reachable := head.blobIDs()
 	if len(reachable) == 0 {
 		return GraphResult{Nodes: []GraphNode{}, Edges: []GraphEdge{}}, nil
 	}
@@ -466,7 +418,7 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 		Select(`b.*, COALESCE(MAX(CASE t.signal `+
 			`WHEN 'surface' THEN 1 WHEN 'index' THEN 2 WHEN 'structural' THEN 3 `+
 			`WHEN 'contributor' THEN 4 WHEN 'authority' THEN 5 ELSE 0 END), 0) AS max_layer`).
-		Joins("LEFT JOIN "+m.tables.BlobKeywordTags+" AS t ON t.blob_id = b.id").
+		Joins("LEFT JOIN "+m.tables.BlobKeywordTags+" AS t ON "+m.tagMatchesBlob("t")).
 		Where("NOT b.deleted").
 		Where("b.id IN ?", reachable)
 
@@ -485,10 +437,10 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 		q = q.Where(or)
 	}
 	if len(req.KeywordIDs) > 0 {
-		q = q.Where("EXISTS (SELECT 1 FROM "+m.tables.BlobKeywordTags+" k WHERE k.blob_id = b.id AND k.keyword_id IN ?)", req.KeywordIDs)
+		q = q.Where("EXISTS (SELECT 1 FROM "+m.tables.BlobKeywordTags+" k WHERE "+m.tagMatchesBlob("k")+" AND k.keyword_id IN ?)", req.KeywordIDs)
 	}
 	if len(req.Signals) > 0 {
-		q = q.Where("EXISTS (SELECT 1 FROM "+m.tables.BlobKeywordTags+" s WHERE s.blob_id = b.id AND s.signal IN ?)", req.Signals)
+		q = q.Where("EXISTS (SELECT 1 FROM "+m.tables.BlobKeywordTags+" s WHERE "+m.tagMatchesBlob("s")+" AND s.signal IN ?)", req.Signals)
 	}
 
 	var results []blobWithLayer
@@ -508,7 +460,7 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 		nodes[i] = GraphNode{ID: r.ID, TypeID: "Blob", Properties: blobProps(r.Blob)}
 	}
 
-	edges, err := m.queryGraphEdges(ctx, nodeIDs, req.Relationships)
+	edges, err := m.queryGraphEdges(ctx, nodeIDs, req.Relationships, head)
 	if err != nil {
 		return GraphResult{}, fmt.Errorf("QueryGraph: collect edges: %w", err)
 	}
@@ -516,12 +468,12 @@ func (m *gitManager) QueryGraph(ctx context.Context, req QueryGraphRequest) (Gra
 	return GraphResult{Nodes: nodes, Edges: edges}, nil
 }
 
-// queryGraphEdges collects all blob_references rows between nodes in the
-// given ID set, filtered by rel (edge name or descriptor). An empty rel
-// passes all edges through.
-func (m *gitManager) queryGraphEdges(ctx context.Context, nodeIDs map[string]bool, rel []string) ([]GraphEdge, error) {
+func (m *gitManager) queryGraphEdges(ctx context.Context, nodeIDs map[string]bool, rel []string, head headFiles) ([]GraphEdge, error) {
 	if len(nodeIDs) == 0 {
 		return nil, nil
+	}
+	if m.readsByWalking() {
+		return m.headReferenceEdges(ctx, nodeIDs, rel, head)
 	}
 	ids := make([]string, 0, len(nodeIDs))
 	for id := range nodeIDs {
@@ -543,25 +495,7 @@ func (m *gitManager) queryGraphEdges(ctx context.Context, nodeIDs map[string]boo
 	return edges, nil
 }
 
-// escapeLike escapes SQL LIKE metacharacters (% and _) plus the escape
-// character itself, so a caller-supplied FileTypes/Folders value is matched
-// literally — pair with "ESCAPE '\\'" in the LIKE clause.
 func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
-}
-
-func (m *gitManager) blobIDsOnBranch(ctx context.Context, branch models.Branch) ([]string, error) {
-	if branch.HeadCommitID == "" {
-		return nil, nil
-	}
-	blobs, err := m.allBlobsAtCommit(ctx, branch.HeadCommitID)
-	if err != nil {
-		return nil, fmt.Errorf("blobs on branch %s: %w", branch.ID, err)
-	}
-	ids := make([]string, len(blobs))
-	for i, b := range blobs {
-		ids[i] = b.ID
-	}
-	return ids, nil
 }

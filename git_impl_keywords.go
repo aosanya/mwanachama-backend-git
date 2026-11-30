@@ -292,10 +292,6 @@ func (m *gitManager) CreateEdge(ctx context.Context, req CreateEdgeRequest) erro
 	return nil
 }
 
-// DeleteEdge removes a documentation edge between two entities.
-// Returns [ErrBranchNotFound] if the branch does not exist.
-// Returns [ErrEdgeNotFound] if no matching edge exists.
-// Returns [ErrInvalidRelationship] if the relationship name is invalid.
 func (m *gitManager) DeleteEdge(ctx context.Context, req DeleteEdgeRequest) error {
 	if err := m.checksField(roleBlobReference, "name", req.RelationshipName); err != nil {
 		return fmt.Errorf("DeleteEdge: %w: %q", ErrInvalidRelationship, req.RelationshipName)
@@ -307,15 +303,23 @@ func (m *gitManager) DeleteEdge(ctx context.Context, req DeleteEdgeRequest) erro
 		return fmt.Errorf("DeleteEdge: get branch %s: %w", req.BranchID, err)
 	}
 
+	fromIDs, err := m.contentRowIDsOf(ctx, []string{req.FromEntityID})
+	if err != nil {
+		return fmt.Errorf("DeleteEdge %s (%s→%s): %w", req.RelationshipName, req.FromEntityID, req.ToEntityID, err)
+	}
 	var result *gorm.DB
 	if req.RelationshipName == "tagged_with" {
 		result = m.db.WithContext(ctx).Table(m.tables.BlobKeywordTags).
-			Where("branch_id = ? AND blob_id = ? AND keyword_id = ?", req.BranchID, req.FromEntityID, req.ToEntityID).
+			Where("branch_id = ? AND blob_id IN ? AND keyword_id = ?", req.BranchID, fromIDs, req.ToEntityID).
 			Delete(&models.BlobKeywordTag{})
 	} else {
+		toIDs, err := m.contentRowIDsOf(ctx, []string{req.ToEntityID})
+		if err != nil {
+			return fmt.Errorf("DeleteEdge %s (%s→%s): %w", req.RelationshipName, req.FromEntityID, req.ToEntityID, err)
+		}
 		result = m.db.WithContext(ctx).Table(m.tables.BlobReferences).
-			Where("branch_id = ? AND from_blob_id = ? AND name = ? AND to_blob_id = ?",
-				req.BranchID, req.FromEntityID, req.RelationshipName, req.ToEntityID).
+			Where("branch_id = ? AND from_blob_id IN ? AND name = ? AND to_blob_id IN ?",
+				req.BranchID, fromIDs, req.RelationshipName, toIDs).
 			Delete(&models.BlobReference{})
 	}
 	if result.Error != nil {

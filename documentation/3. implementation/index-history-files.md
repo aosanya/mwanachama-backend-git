@@ -7,7 +7,7 @@ What the owner decided:
 | Code | Decision |
 |------|----------|
 | D-35 | The split is internal. No answer to a person or agent checking in work names `repo.db`, objects or history files, sizes, limits, segments or conversion. |
-| Q-53 | `tree_blob` link rows stay in repository folders until G143 rebuilds graph neighbourhood from trees. |
+| Q-53 | `tree_blob` link rows stayed in repository folders until G143 rebuilt graph neighbourhood from trees. G143 (TD-7008) stopped writing them; rows already there stay and are moved like the others. |
 | Q-54, option B | Old index rows move out of `repo.db` into sealed history files now, so `repo.db` never reaches its 40,000,000-byte cap and no writer is refused. |
 
 ## 1. What `repo.db` is made of
@@ -42,7 +42,7 @@ Cost of one row on the pages, measured:
 | `commit_parent` row | about 250 |
 | blob row without bytes | 440 to 510 |
 
-A tool write in a repository folder with 256 files, while Q-53 keeps the links: 256 links (69.6 KB), about 4 changed trees (3.6 KB), the commit and its parent row (1.3 KB) and the new blob row (0.5 KB). That is about 75 KB a commit, and 93% of it is links. From 1 MB, `repo.db` reaches 30 MB after about 390 such commits. After G143 stops the links, a commit costs about 5.4 KB, so 30 MB comes after about 5,400 commits.
+A tool write in a repository folder with 256 files, before G143 stopped the links: 256 links (69.6 KB), about 4 changed trees (3.6 KB), the commit and its parent row (1.3 KB) and the new blob row (0.5 KB). That is about 75 KB a commit, and 93% of it is links. From 1 MB, `repo.db` reaches 30 MB after about 390 such commits. After G143 stops the links, a commit costs about 5.4 KB, so 30 MB comes after about 5,400 commits.
 
 ## 2. Which rows move, and in what order
 
@@ -50,7 +50,7 @@ Five tables can move. They are the only ones that grow with commits.
 
 | Stage | Rows | Why this order |
 |-------|------|----------------|
-| 1 | `tree_blob` and `tree_subtree` link rows of trees that no protected commit reaches | 93% of the growth while Q-53 holds. No read at a branch head needs them: the graph reads only the head ([graph branch scope](../2.%20design/graph-branch-scope.md)), and ReadFile and ListDirectory walk tree entries. |
+| 1 | `tree_blob` and `tree_subtree` link rows of trees that no protected commit reaches | 93% of the growth before G143 stopped the tool-write links. No read at a branch head needs them: the graph reads only the head ([graph branch scope](../2.%20design/graph-branch-scope.md)), and ReadFile and ListDirectory walk tree entries. |
 | 2 | Tree rows that no protected commit reaches | Next largest. A tree is found by SHA or id through the read views below. |
 | 3 | Commit rows that are not protected, with their `commit_parent` rows (the rows where the moved commit is the child) | Smallest per commit. Moved last so ancestry walks stay in `repo.db` as long as possible. |
 
@@ -106,7 +106,7 @@ Named constants in `repofile_cap.go`, next to `repoFileMaxBytes`:
 Why these numbers:
 
 - 30 MB leaves 10 MB under the cap for one large write: a push of about 130 commits at 75 KB each, or a merge, before the next check.
-- Moving down to 20 MB frees about 10 MB a move. That is about 140 tool commits between moves while Q-53 holds, and about 1,900 after G143. The move's cost (section 5) is paid that rarely.
+- Moving down to 20 MB frees about 10 MB a move. That is about 140 tool commits between moves with the links, and about 1,900 now that G143 has stopped them. The move's cost (section 5) is paid that rarely.
 - Ten MB a move fills a 40 MB history file in about four moves. Each file then holds about 530 commits at 75 KB, or about 7,400 after G143, and the number of files has no limit (Q-63).
 - A lower mark much lower (10 MB) would move rows that recent reads need. A mark much higher (25 MB) would move twice as often and rewrite a 25 MB file under git each time.
 
@@ -155,7 +155,7 @@ The history file is written and committed before any row leaves `repo.db`. For a
 
 Rows are keyed by random UUIDs, so deleting the oldest leaves holes across every page rather than whole free pages. Incremental vacuum only returns whole free pages: on the same pattern it reclaimed nothing, and switching a file to `auto_vacuum=incremental` needs a full `VACUUM` anyway. A full `VACUUM` costs about 0.1 s at 30 MB, needs free disk for one temporary copy of the file, and waits for readers through the busy timeout. Nothing in `repo.db` reads an implicit rowid (the full-text index is in the objects files), so its renumbering is harmless.
 
-A whole move at 30 MB is about 0.6 s plus choosing the rows. One write in about 140 pays it while Q-53 holds.
+A whole move at 30 MB is about 0.6 s plus choosing the rows. With the links, one write in about 140 paid it; since G143 stopped them, about one in 1,900 does.
 
 ## 6. How reads find moved rows
 
@@ -273,7 +273,7 @@ Decided by the owner on 2026-11-30:
 
 1. **Past 10 history files** (Q-63): there is no limit. Moves never stop at 10 files. Reads open each history file on its own connection (section 6), so any number of files is read the same way.
 2. **Old link rows** (Q-62): they move like the other rows. They are not deleted.
-3. **The move runs inside the write** that crosses 30 MB (Q-64), so one write in about 140 waits about 0.6 s more while Q-53 holds.
+3. **The move runs inside the write** that crosses 30 MB (Q-64), so about one write in 1,900 waits about 0.6 s more (one in about 140 before G143 stopped the links).
 
 Taken as proposed:
 

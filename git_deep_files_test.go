@@ -256,6 +256,15 @@ func TestDeepFiles_AFolderThatListsItselfDoesNotLoopTheWalk(t *testing.T) {
 	if err := m.db.Table(m.tables.Commits).Where("id = ?", branch.HeadCommitID).First(&head).Error; err != nil {
 		t.Fatalf("read head commit: %v", err)
 	}
+	headBlobs, err := m.allBlobsAtCommit(context.Background(), head.ID)
+	if err != nil {
+		t.Fatalf("allBlobsAtCommit: %v", err)
+	}
+	for _, b := range headBlobs {
+		if err := m.db.Table(m.tables.TreeBlobs).Create(&models.TreeBlob{TreeID: head.TreeID, BlobID: b.ID}).Error; err != nil {
+			t.Fatalf("link the root to %s as the shared manager does: %v", b.Path, err)
+		}
+	}
 	loop := models.TreeSubtree{TreeID: head.TreeID, SubtreeID: head.TreeID}
 	if err := m.db.Table(m.tables.TreeSubtrees).Create(&loop).Error; err != nil {
 		t.Fatalf("link tree to itself: %v", err)

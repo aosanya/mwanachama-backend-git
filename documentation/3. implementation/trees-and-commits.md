@@ -46,14 +46,90 @@ New trees are sorted in git's own order, where a folder compares as its name plu
 
 Writing through a file (`top.txt/inside`) or onto a folder (`a/b` when `a/b` is a folder) is refused with a plain error. Before G142, such a write made a tree with two entries of the same name.
 
-### `tree_blob` and `tree_subtree` stay until G143
+### `tree_blob` is no longer written in a repository folder (G143, TD-7008)
 
-Graph neighbourhood moves from a file to its tree and on to other files through `tree_blob` rows (`has_blob` edges in `NeighborhoodEdges`). `TestRepoFileFeatures_GetNeighborhood` pins that. The owner answered Q-53 with option A. Repository folders keep writing the link rows until G143 rebuilds graph neighbourhood from trees, and G143 then stops them.
+Graph neighbourhood used to reach a file through its tree by `tree_blob` rows (`has_blob` edges). The owner answered Q-53 with option A: G142 kept writing those rows until this issue rebuilt neighbourhood from trees, and this issue then stops them.
 
-- A tool write, merge or rebase links its root tree row to the row of every file of the commit (`linkRootToEveryFile`, `linkRootToBlobs`). Failures are logged and not fatal, as before.
-- A push or fetch links each tree to its direct files and folders, as G146 left it.
+- A tool write, merge or rebase no longer links its root tree to the rows of its files (`linkRootToEveryFile` and the `linkRootToBlobs` calls are gone; `storeFolderCommit` still takes the blob ids so its callers compile, and ignores them).
+- A push or fetch into a folder still creates the blob rows and the `tree_subtree` links but writes no `tree_blob` row (`linkTreeEntries`, `upsertTreeMetadataWithEdges`). The test "is this tree already indexed" (`treeEntriesAreLinked`) asks the blob table for the entry's SHA and path in a folder, where it asked the link table.
+- The shared-database manager keeps writing both link tables, and `TestNoTreeLinks_TheSharedDatabaseManagerStillFillsBothTables` pins that.
+- A folder that was written earlier keeps its old `tree_blob` rows. Nothing reads them in a folder: `neighborhoodEdges` leaves the table out of the queries on `repo.db` and on every history file. They are the same rows G141 moves into history files, and they stop growing.
 
-These rows grow with files x commits until G143. No read in a repository folder uses them: `TestNoTreeLinks_ReadsListsDiffsAndClonesAnswerWithTheLinkTablesDropped` drops both tables and still reads, lists, writes, diffs and clones.
+`TestGraphHeadFiles_AFolderWritesNoTreeBlobRows` counts the rows after tool writes, a push and two merges and wants none.
+
+## Graph, keyword search and edge copy read the files at a head (G143, TD-7008)
+
+`headFilesOf` (`graph_head_files.go`) streams the head commit's tree once per call (`walkedHead`, one `treeReader`, the blob rows looked up by SHA and path through `blobsForFiles`) and keeps the root tree id, the files, the SHA of every folder, and two maps between a blob row id and its content SHA. The graph reads below take it as their only reading of the head. A stub commit (`errTreeNotStored`) and the shared-database manager use `allBlobsAtCommit`, as before.
+
+| Call | Before | Now, in a repository folder |
+|------|--------|-----------------------------|
+| `GetNeighborhood` | `has_blob` edges from every `tree_blob` row of the frontier, one per commit that held the file | `has_blob` edges are made from the head's files (below). `neighborhoodEdges` runs the other shapes as before on `repo.db` and on the history files, without `tree_blob` and `blob_keyword_tag`; the tag and reference edges come from `headBlobEdges` |
+| `SearchByKeywords` | Tagged blob ids intersected with the head's blob ids | Tagged blob ids become the head files with the same SHA, then are intersected with the head |
+| `QueryGraph` | The tag table joined on the blob id | Joined on the blob SHA: `tagMatchesBlob` matches a tag row to every blob row that has the SHA of the row it names. Reference edges are given between every pair of result files with those contents |
+| Edge copy on merge, delete of a branch | The blob ids of `allBlobsAtCommit` | `contentRowIDsAtCommit`: the SHAs of the streamed tree, then every blob row with one of them |
+
+Each head file has one `has_blob` edge, from its holder: the nearest folder tree above it that the walk may visit (the head's root tree and every tree linked under it by `tree_subtree`), and the root when there is none. This gives the answers the link rows gave:
+
+| Head commit | Linked folder trees | Edges | So from a file |
+|-------------|---------------------|-------|----------------|
+| Tool write, merge, rebase | None, only the root | Root to every file | Every file of the head is two steps away, which `TestRepoFileFeatures_GetNeighborhood` pins |
+| Push, fetch | Every folder | Each folder to its own files | The neighbourhood follows the folders: three steps from `a/b/c/f3.txt` reach `a/b/c/d/f4.txt` and not `top.txt` |
+
+A reference or tag row that ends on something other than a file (a commit, for example) keeps that end as it is.
+
+One case differs from the link rows. A commit the hub writes whose root tree is byte for byte a tree that was pushed before (content put back exactly) shares that tree's row and its `tree_subtree` links, so its neighbourhood follows the folders, where the link rows also joined the root to every file.
+
+### Tags and references follow the blob SHA (Q-40)
+
+Decided by the owner on 2026-11-27: two files with identical content share their keyword tags and their references, and an edited file is a new blob and starts with none. In a repository folder a tag row and a reference row still name a blob row id, and what they mean is the SHA of that row:
+
+- A read takes every row that names any blob row of the SHA, whatever the path, and gives the tag or reference to each head file with that SHA.
+- `CreateEdge` writes one row for the id it is given. `DeleteEdge` removes the rows of every blob row with the SHA of the `from` (and of the `to`, for a reference).
+- Writing an old content back gives its tags back. Writing new content gives none.
+- `DeleteFile` removes the tag and reference rows of the content only when no other head file has it.
+- The merge copies the rows of every blob row of every SHA at the source head, so a file with the same content on the default branch gets the tags at once.
+- No column was added. The blueprint is unchanged, so the converter and existing repository files need no change. A row keys the SHA through its blob row, and the shared-database manager keeps keying by row id, since its blob rows are shared across repositories.
+
+The row ids stay in the wire answers (a node's id is the id of the head's blob row).
+
+### The edge copy after a merge
+
+`replicateDocEdges` and `deleteDocEdgesForBranch` first ask whether the branch has any tag or reference row (`branchHasDocEdges`, one row at most from each table) and return when it has none. A merge of a branch with no tags or references then opens only the trees of the merge itself. With a tag on the branch they stream the head once (`contentRowIDsAtCommit`: the files' SHAs, then every blob row with one of them), which opens each folder of the head once.
+
+`TestGraphHeadFiles_AMerge*` count the trees a whole `MergeBranch` opens, with one file changed on each side and 16 folders (the layout of `opensDuringMerge`):
+
+| Whole `MergeBranch` call | Trees opened |
+|--------------------------|--------------|
+| No tag or reference on the branch, 16 files | 4 |
+| No tag or reference on the branch, 256 files | 4 |
+| One tag on the branch, 16 files | 21 |
+| One tag on the branch, 256 files | 21 |
+
+Before, every merge streamed the head: the call opened 9 trees at 16 files and 21 at 256 files in the layout of the merge section above, 4 of them the merge itself.
+
+The edge copy takes `tagged_with` rows and `references` rows and never `referenced_by` or another name, as before. `MigrateDocEdges` (re-pointing edges on a rename) is still not wired to any operation. The tagged call still reads every folder of the head, 16 here, because a tag row names a blob and the only way to know it is at the head is the head's files. It follows the number of folders, not files, and the 16 files case has one file in each folder.
+
+### Measured
+
+`TestGraphHeadFiles_NeighborhoodCostFollowsTheHeadFilesNotFilesTimesCommits`: 10 head files after 22 commits of tool writes.
+
+| Neighbourhood to depth 3 from one file | Before | Now |
+|----------------------------------------|--------|-----|
+| Queries of the `tree_blob` table | 3 (one per level) | 0 |
+| `tree_blob` rows in the file | 175, files times commits | 0 |
+| Blob rows read | 21 | 31, about 3 per head file; the test bounds it at 4 |
+
+| `tree_blob` rows after | Before | Now |
+|------------------------|--------|-----|
+| Three tool writes | 6 | 0 |
+| A push, a tool write and two merges | 35 | 0 |
+
+With the linking gone, a tool write no longer walks every file of the new commit. `TestGraphHeadFiles_AWriteAndADeleteOpenOnlyTheTreesOnTheirPath`, 16 folders:
+
+| Trees opened | Before | Now, at 32 and at 256 files |
+|--------------|--------|-----------------------------|
+| A one-file write | 22 (every folder) | 5 |
+| A delete | 22 to 24 | 7 |
 
 ## Reading
 
@@ -61,7 +137,7 @@ These rows grow with files x commits until G143. No read in a repository folder 
 |------|-----|
 | `ReadFile`, `DeleteFile` lookup | `fileAt` walks from the root tree. A missing name, a folder or a path through a file answers `ErrFileNotFound`, as before. |
 | `ListDirectory` | The entries of the one tree of the folder. A missing folder or a file answers `ErrFileNotFound`. An empty repository lists nothing. |
-| `allBlobsAtCommit` (graph, merge, rebase, edge copy) | `filesUnder` the root. Merge and graph logic is unchanged until the rest of G143. |
+| `allBlobsAtCommit` (the shared manager's graph, merge and rebase, and stubs) | `filesUnder` the root. The graph reads walk the head through `headFilesOf` (above). |
 | `Diff` | Compares the two root trees and descends only into folders whose SHA differs (below). |
 | `Log` by path | Compares the path's folders between a commit and each parent and stops at the first equal SHA (below). |
 | Clone and fetch serving | `storedTreeBytes` and `storedCommitBytes`: raw bytes when the row has them, otherwise rebuilt from the row. An object whose bytes do not hash to its SHA is not served. |
@@ -207,7 +283,7 @@ A repository folder written before G142 has one tree row per path, holding raw b
 | Duplicate tree rows of one SHA at different paths | Any one of them serves. The paths are ignored. |
 | Tree row with neither raw bytes nor entries (a fetch stub) | A read of that commit uses the old recursive query over the link rows. A write on top rebuilds the trees from those links and fills the stub (`walkableRootOf`). |
 | Commit row with raw bytes | Served and checked by its raw bytes, as before |
-| `tree_blob`, `tree_subtree` rows | Kept. Graph neighbourhood still uses them, and reads only use them for a stub. |
+| `tree_blob`, `tree_subtree` rows | Kept. A read in a folder uses `tree_blob` rows only to read a stub commit's files. Nothing writes new ones in a folder. |
 
 `TestG136Rows_*` rebuilds that shape and checks that reads, Log, a clone and a tool write on top all keep working.
 
@@ -229,6 +305,8 @@ The 2. design page names the acceptance set as the feature suite plus nested-pat
 | `trees_changed_only_test.go` | A write adds only the trees on its path (4 for a file 3 deep, 1 at the root). A delete adds 3. |
 | `tree_commit_rows_test.go` | After a tool write, a merge or a push, there is one row per tree SHA with entries and no raw bytes, and a commit with no raw bytes unless it has extra headers or another time zone. A zero-padded tree keeps its raw bytes and clones identical. |
 | `no_tree_links_test.go` | Reads, a write, Diff and a clone work with both link tables dropped. The shared manager still fills `tree_blob`. |
+| `graph_head_files_test.go` | A folder writes no `tree_blob` row. Neighbourhood, keyword search, graph query and the edge copy read none and reach the same files from the head tree. Identical content shares tags and references, an edited file starts with none and the old content gets them back. The merge copies the tags of every file with the content, and a merge with no tags opens only its own trees. |
+| `graph_head_answers_test.go` | Answers pinned on the code before the graph change: the neighbourhood of a pushed head follows the folders, of a tool-written head reaches every file through the root, a reference ending on a commit is walked from both ends, and a result with no edges has an empty list. |
 | `tampered_trees_test.go` | A forged tree entry is refused on read and not served to a clone. A forged commit message fails Log. A forged author is not served, and the clone stops at the parent through the nearest-stored-commit rule. |
 | `commitrows_test.go` | A commit listed twice, in two batches of 500, keeps its parents once. `Log` of a long history with merges lists a commit more than once, and a doubled parent list made a good merge commit look forged. `TestRepoFileConcurrency_ManyAgentsMergeIntoOneRepositoryFile` found it. |
 | `clone_regenerated_test.go` | Trees and commits without raw bytes clone byte-identical. A commit with no tree is not served. |

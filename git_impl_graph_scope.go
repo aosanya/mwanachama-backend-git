@@ -7,7 +7,7 @@ import (
 	"github.com/aosanya/mwanachama-backend-git/models"
 )
 
-func (m *gitManager) nodesAtBranchHead(ctx context.Context, branch models.Branch) (map[string]bool, error) {
+func (m *gitManager) nodesAtBranchHead(ctx context.Context, branch models.Branch, head *headFiles) (map[string]bool, error) {
 	allowed := map[string]bool{}
 	if branch.HeadCommitID == "" {
 		return allowed, nil
@@ -23,18 +23,12 @@ func (m *gitManager) nodesAtBranchHead(ctx context.Context, branch models.Branch
 	}
 	allowed[branch.HeadCommitID] = true
 
-	heads, err := m.commitsByID(ctx, []string{branch.HeadCommitID})
-	if err != nil {
-		return nil, fmt.Errorf("nodesAtBranchHead: head commit: %w", err)
-	}
-	var head models.Commit
-	if len(heads) > 0 {
-		head = heads[0]
-	}
 	frontier := []string{}
-	if head.TreeID != "" {
-		frontier = append(frontier, head.TreeID)
-		allowed[head.TreeID] = true
+	linkedTrees := map[string]bool{}
+	if head.treeID != "" {
+		frontier = append(frontier, head.treeID)
+		allowed[head.treeID] = true
+		linkedTrees[head.treeID] = true
 	}
 	for len(frontier) > 0 {
 		subtrees, err := m.subtreeIDsOf(ctx, frontier)
@@ -45,18 +39,20 @@ func (m *gitManager) nodesAtBranchHead(ctx context.Context, branch models.Branch
 		for _, id := range subtrees {
 			if !allowed[id] {
 				allowed[id] = true
+				linkedTrees[id] = true
 				next = append(next, id)
 			}
 		}
 		frontier = next
 	}
 
-	blobs, err := m.allBlobsAtCommit(ctx, branch.HeadCommitID)
-	if err != nil {
-		return nil, fmt.Errorf("nodesAtBranchHead: blobs: %w", err)
+	if m.readsByWalking() {
+		if err := m.assignHolders(ctx, head, linkedTrees); err != nil {
+			return nil, fmt.Errorf("nodesAtBranchHead: %w", err)
+		}
 	}
-	for _, b := range blobs {
-		allowed[b.ID] = true
+	for _, id := range head.blobIDs() {
+		allowed[id] = true
 	}
 
 	var keywordIDs []string

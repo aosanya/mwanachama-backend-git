@@ -82,7 +82,7 @@ func TestHistoryCrash_BeforeAnyRowWasCopiedTheRepositoryReadsAndTheOpenClearsPen
 		t.Errorf("pending = %d after the open, want 0", pending)
 	}
 	counts := f.countInRepo(t, rows)
-	for _, table := range []string{f.tables.Commits, f.tables.Trees, f.tables.TreeBlobs} {
+	for _, table := range []string{f.tables.Commits, f.tables.Trees} {
 		if counts[table] == 0 {
 			t.Errorf("rows of %s were deleted from the repository index although the history file holds none", table)
 		}

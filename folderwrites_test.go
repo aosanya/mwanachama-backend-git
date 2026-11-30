@@ -82,6 +82,13 @@ func TestFolderWrites_AStubRootIsRebuiltFromItsOldLinks(t *testing.T) {
 	if err := m.db.Table(m.tables.Trees).Where("sha = ?", tree.SHA).Updates(map[string]any{"data": "", "entries": ""}).Error; err != nil {
 		t.Fatalf("make stub: %v", err)
 	}
+	blobs, err := m.blobsForFiles(ctx, []treeFile{{path: "x/y.txt", sha: plumbing.ComputeHash(plumbing.BlobObject, []byte("y\n")).String()}})
+	if err != nil || len(blobs) != 1 || blobs[0].ID == "" {
+		t.Fatalf("blob row of x/y.txt: %v %+v", err, blobs)
+	}
+	if err := m.db.Table(m.tables.TreeBlobs).Create(&models.TreeBlob{TreeID: tree.ID, BlobID: blobs[0].ID}).Error; err != nil {
+		t.Fatalf("link the stub as G136 left it: %v", err)
+	}
 	root, err := m.walkableRootOf(ctx, head.ID)
 	if err != nil {
 		t.Fatalf("walkableRootOf: %v", err)
