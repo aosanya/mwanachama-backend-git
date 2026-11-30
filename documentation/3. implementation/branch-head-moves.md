@@ -64,14 +64,20 @@ The whole step is one transaction with the fetched rows, so a failure leaves the
 
 The other order is covered: a fetch that lands while a write is being built is a conflict for the write, which is made again on the fetched head.
 
+## A file saved before the fetch is requested
+
+Hub issue ISS-283, hub question Q-74 (the owner answered yes). `FetchBranch` used to answer a completed job without fetching for any branch that had a head, so a stub branch (one the import listed and nobody fetched) that had a file saved with the tools never received its history.
+
+`FetchBranch` now answers "already fetched" only for a branch whose status is fetched or fetching, and answers a completed job without fetching only for a branch with a head that is neither stub nor failed (`branchWaitsForItsHistory`), which is a branch made with the tools. A stub branch or a failed fetch that holds a head is fetched like one with no head: the saved commits are the head the fetch reads in its transaction, and `joinSavesToFetchedHead` moves the head to the fetched tip and makes each save again on top of it, exactly as for a save made during the fetch. The branch is then fetched, so a second request is refused with "already fetched".
+
+A branch made with the tools (`CreateBranch`, status empty) is not fetched: its head holds the history of the branch it was made from, which would be made again on top of a fetched tip, and the source may not have a branch of that name.
+
 ## Still open
 
-| Case | What is lost | What a fix has to settle |
-|------|--------------|--------------------------|
-| A file saved on a branch before its fetch is requested | The fetched history never arrives | `FetchBranch` treats any branch with a head as already fetched and answers a completed job without fetching. |
+Nothing is open for the branch fetch.
 
 ## Tests
 
-`repofile_head_race_test.go` holds a head move back, with a GORM callback, while another writer finishes: a real `git push` against a write, a delete and the first write of a branch; a second handle against a write, a delete and a merge into a default branch with no head; every attempt beaten, with the answer of the write route; and a branch fetch against a write. `git_impl_fetchbranch_saves_test.go` holds the other order: files saved while a fetch of the same branch runs, one save, several saves with a delete, and a save of a path the fetch also brings. `git_impl_delete_edges_test.go` refuses every head move and asserts a refused delete keeps the tags and references of the file, on the shared database manager and on a repository folder. `git_smarthttp_head_race_test.go` does the push case on the shared database manager. `git_smarthttp_shared_head_race_test.go` does the two shared-database cases of ISS-283: a push held back while a tool writes, and a push after a tool wrote; each accepts a refusal but not a lost tool commit. `git_smarthttp_shared_refusal_test.go` holds the wording, the unchanged advertised refs, a push of the same work to a new branch, and a push of one refused and one new branch.
+`repofile_head_race_test.go` holds a head move back, with a GORM callback, while another writer finishes: a real `git push` against a write, a delete and the first write of a branch; a second handle against a write, a delete and a merge into a default branch with no head; every attempt beaten, with the answer of the write route; and a branch fetch against a write. `git_impl_fetchbranch_saves_test.go` holds the other order: files saved while a fetch of the same branch runs, one save, several saves with a delete, and a save of a path the fetch also brings. `git_impl_fetchbranch_earlier_saves_test.go` does the same with the saves made before the fetch is requested, and a second request after it. `git_impl_delete_edges_test.go` refuses every head move and asserts a refused delete keeps the tags and references of the file, on the shared database manager and on a repository folder. `git_smarthttp_head_race_test.go` does the push case on the shared database manager. `git_smarthttp_shared_head_race_test.go` does the two shared-database cases of ISS-283: a push held back while a tool writes, and a push after a tool wrote; each accepts a refusal but not a lost tool commit. `git_smarthttp_shared_refusal_test.go` holds the wording, the unchanged advertised refs, a push of the same work to a new branch, and a push of one refused and one new branch.
 
-Run: `go test -run 'HeadRace|AToolWriteThatMeetsAPush|SharedPush_A|WhileABranchIsFetched' .`
+Run: `go test -run 'HeadRace|AToolWriteThatMeetsAPush|SharedPush_A|WhileABranchIsFetched|BeforeABranchIsFetched|FetchedAfterASave' .`

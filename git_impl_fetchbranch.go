@@ -54,7 +54,7 @@ func (m *gitManager) FetchBranch(ctx context.Context, req FetchBranchRequest) (m
 		return models.FetchBranchJob{}, ErrBranchAlreadyFetched
 	}
 
-	if branchRow.HeadCommitID != "" {
+	if branchRow.HeadCommitID != "" && !branchWaitsForItsHistory(branchRow) {
 		return m.createFetchJob(ctx, req.RepoID, branchRow, fetchJobStatusCompleted, branchStatusFetched)
 	}
 
@@ -71,6 +71,10 @@ func (m *gitManager) FetchBranch(ctx context.Context, req FetchBranchRequest) (m
 	go m.runFetchBranch(jobCtx, job.ID, req.RepoID, req.BranchID, branchRow.Name)
 
 	return job, nil
+}
+
+func branchWaitsForItsHistory(branch models.Branch) bool {
+	return branch.Status == branchStatusStub || branch.Status == branchStatusFetchFailed
 }
 
 func (m *gitManager) createFetchJob(ctx context.Context, repoID string, branch models.Branch, jobStatus, branchStatus string) (models.FetchBranchJob, error) {
