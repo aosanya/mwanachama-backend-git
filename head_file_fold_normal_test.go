@@ -113,3 +113,35 @@ func TestHeadFileNormal_TheTwoSpellingsOfOneFolderAreTwoFilesAndBothListed(t *te
 		t.Errorf("all files = %q, want the two spellings kept apart %q", rows, want)
 	}
 }
+
+func makeTheListsFromTheEarlierFolding(t *testing.T, m *gitManager) {
+	t.Helper()
+	for _, statement := range []string{"UPDATE head_file_branch SET fold_ready = 1", "UPDATE head_file_fold SET folded = lower(path)"} {
+		if err := m.db.Exec(statement).Error; err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+func TestHeadFileNormal_AListFromTheEarlierFoldingAnswersFromTheTreesAndIsRebuiltByTheNextQuery(t *testing.T) {
+	rf, main := normalFolderRepo(t)
+	m := transportManager(t, rf)
+	makeTheListsFromTheEarlierFolding(t, m)
+	got := graphPaths(t, rf, QueryGraphRequest{BranchID: main, Folders: []string{"caf" + decomposedEAcute + "/"}})
+	if want := orderedPaths("caf"+composedEAcute+"/one.md", "Caf"+decomposedEAcute+"/two.md"); !reflect.DeepEqual(got, want) {
+		t.Errorf("folder caf+accent on a list of the earlier folding = %q, want %q", got, want)
+	}
+	requireIndexed(t, rf, main, "after the search on a list of the earlier folding")
+}
+
+func TestHeadFileNormal_AHeadMoveOnAListFromTheEarlierFoldingRebuildsIt(t *testing.T) {
+	rf, main := normalFolderRepo(t)
+	m := transportManager(t, rf)
+	makeTheListsFromTheEarlierFolding(t, m)
+	writeFeatureFiles(t, rf, main, []featureFile{{Path: "Nu" + decomposedEAcute + "e/new.md", Content: "new\n"}})
+	requireIndexed(t, rf, main, "after a write on a list of the earlier folding")
+	got := graphPaths(t, rf, QueryGraphRequest{BranchID: main, Folders: []string{"nu" + composedEAcute + "e/"}})
+	if want := []string{"Nu" + decomposedEAcute + "e/new.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("folder nu+accent = %q, want %q", got, want)
+	}
+}

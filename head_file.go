@@ -167,7 +167,7 @@ func (m *gitManager) indexHeadMove(ctx context.Context, branchID, previousHead, 
 	if found && row.NoRoom == 1 {
 		return m.tryDroppedHeadFilesAgain(ctx, row, newHead, root)
 	}
-	if found && row.FoldReady == 0 {
+	if found && row.FoldReady != headFoldVersion {
 		return m.replaceFromWalk(ctx, row, newHead, root, m.headIndex.dropAtBytes, true)
 	}
 	if !found {
@@ -229,7 +229,7 @@ func (m *gitManager) freshHeadFilesOf(ctx context.Context, branchID string) (hea
 		return headBranchRow{}, false, err
 	}
 	head, err := m.headOfBranch(ctx, branchID)
-	if err != nil || head == "" || head != row.HeadCommitID || row.FoldReady == 0 {
+	if err != nil || head == "" || head != row.HeadCommitID || row.FoldReady != headFoldVersion {
 		return headBranchRow{}, false, err
 	}
 	return row, true, nil
@@ -303,9 +303,9 @@ func (m *gitManager) copyHeadFiles(ctx context.Context, branchID string, source 
 }
 
 func (m *gitManager) insertHeadBranch(ctx context.Context, row headBranchRow) (headBranchRow, error) {
-	insert := `INSERT INTO head_file_branch (branch_id, head_commit_id, tree_sha, row_count, bytes, no_room, fold_ready) VALUES (?, ?, ?, ?, ?, ?, 1)
+	insert := `INSERT INTO head_file_branch (branch_id, head_commit_id, tree_sha, row_count, bytes, no_room, fold_ready) VALUES (?, ?, ?, ?, ?, ?, ` + headFoldVersionText + `)
 		ON CONFLICT(branch_id) DO UPDATE SET head_commit_id = excluded.head_commit_id, tree_sha = excluded.tree_sha,
-		row_count = excluded.row_count, bytes = excluded.bytes, no_room = excluded.no_room, fold_ready = 1`
+		row_count = excluded.row_count, bytes = excluded.bytes, no_room = excluded.no_room, fold_ready = ` + headFoldVersionText
 	err := m.db.WithContext(ctx).Exec(insert, row.BranchID, row.HeadCommitID, row.TreeSHA, row.RowCount, row.Bytes, row.NoRoom).Error
 	if err != nil {
 		return headBranchRow{}, err

@@ -6,9 +6,14 @@ import (
 	"sync"
 
 	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
-const headFoldPageRows = 300
+const (
+	headFoldPageRows    = 300
+	headFoldVersion     = 2
+	headFoldVersionText = "2"
+)
 
 var foldCasers = sync.Pool{New: func() any {
 	caser := cases.Fold()
@@ -22,7 +27,7 @@ func foldPath(path string) string {
 	caser := foldCasers.Get().(*cases.Caser)
 	defer foldCasers.Put(caser)
 	caser.Reset()
-	return caser.String(path)
+	return caser.String(norm.NFC.String(path))
 }
 
 func isASCII(s string) bool {

@@ -37,14 +37,14 @@ CREATE TABLE IF NOT EXISTS head_file_fold (
 | `blob_sha` | 20 bytes. Blob rows hold hex text, so a join uses `lower(hex(blob_sha))`. |
 | `head_commit_id`, `tree_sha` | The head and root tree that the rows describe |
 | `bytes` | Estimate: 110 plus twice the path length for each row. The folded rows hold the path again. |
-| `fold_ready` | 1 when the branch's rows were written with the folded copy of section 2. A list written by an older release has 0 and is not fresh. |
+| `fold_ready` | The version of the folding rule that wrote the folded rows (section 2). It is 2 today. A list written by an older release has 0, or 1 for the first folding, and is not fresh. |
 | `no_room` | 1 when the branch has no rows because the file is nearly full. `row_count` and `bytes` then keep the estimate the branch had. |
 
 The folded copy, `head_file_fold`, answers a folder search without regard to capitals in every language (Q-65, Q-73). It is a second table, not an index, because SQLite `lower()` and `LIKE` change the letters A to Z only, so an accented, Greek or Cyrillic capital would still have to match in case. The folded text is made in Go and stored.
 
 ### The folding rule
 
-`foldPath` (`head_file_fold.go`) applies full Unicode case folding, `cases.Fold()` of `golang.org/x/text` (already in the module graph, now a direct requirement). A path made only of ASCII bytes takes the fast path, `strings.ToLower`, which gives the same answer. The rule is per character, so a folded prefix is a prefix of every folded path that starts with the folded text.
+`foldPath` (`head_file_fold.go`) does two things in this order (Q-73, Q-79). It composes the text to Unicode NFC, `norm.NFC` of `golang.org/x/text`, then applies full Unicode case folding, `cases.Fold()` of the same module (already in the module graph, now a direct requirement). A path made only of ASCII bytes takes the fast path, `strings.ToLower`, which gives the same answer. The rule is per character once composed, so a folded prefix is a prefix of every folded path that starts with the folded text.
 
 | Search | Finds |
 |--------|-------|
@@ -53,7 +53,10 @@ The folded copy, `head_file_fold`, answers a folder search without regard to cap
 | `МОСКВА/` | `Москва/`, `москва/` |
 | `STRASSE/` or `straße/` | `Straße/`, `strasse/`, `STRASSE/` (`ß` folds to `ss`) |
 
-Folding does not normalise: `é` written as one character and as `e` plus a combining accent are two different texts. A prefix may end in the middle of an expansion (`stras` finds `Straße/`).
+| `café/` typed with `e` and a combining accent | `café/` written with the single letter, and the reverse |
+| `VIỆT/` | `việt/` written with the single letter, with `e`, a dot below and a circumflex, or with the two marks in the other order |
+
+The exact key is not composed, so `café/` written both ways is two files and both are listed. A prefix may end in the middle of an expansion (`stras` finds `Straße/`). A prefix that ends on a letter whose combining mark was not typed yet does not find the composed letter: `cafe` does not find `café/`, because composing `café` makes `é` one character. Searching `cafe/` finds only a folder spelled `cafe/`.
 
 ### Which paths get a folded row
 
@@ -69,15 +72,17 @@ Measured with the committed code on 18,388 paths of the local mwanachama folders
 | with the earlier index on `lower(path)`, every path | 6,393,856 | 347 |
 | with `head_file_fold`, only the changed paths | 4,009,984 | 218 |
 
+Composing before folding adds no column and no row to a path that is already composed. A path written with combining marks is changed by the rule, so it gets a folded row even when it holds no capital. The figures above were measured before composing, and the paths of the sample hold no combining marks, so they stand.
+
 The folded rows add 1,503,232 bytes, 81 a row, a little over half of the list, when about a third of the paths hold a capital. Every path with a capital is a folded row, so a repository in which every path has one pays what the earlier index paid, 211 a row. The estimate in `bytes` is not changed: it stays below that worst case, as it did for the earlier index. The drop point of section 5 counts it as before.
 
 ### Lists written before this change
 
-A `head_file_branch` row that has `fold_ready = 0` is not fresh, so a query answers from the trees (the files are filtered in Go by the same folding) and asks for a rebuild of the default branch. A head move on such a branch walks the new tree and writes the list again with the folded rows, as it does after a tree problem. Opening a repository adds the column when it is missing, creates `head_file_fold` and drops the earlier `head_file_folded` index; no tree is walked then.
+A `head_file_branch` row whose `fold_ready` is not the current version (0 before the first folding, 1 for the folding that did not compose) is not fresh, so a query answers from the trees (the files are filtered in Go by the same folding) and asks for a rebuild of the default branch. A head move on such a branch walks the new tree and writes the list again with the folded rows, as it does after a tree problem. Opening a repository adds the column when it is missing, creates `head_file_fold` and drops the earlier `head_file_folded` index; no tree is walked then.
 
 A file is every entry that `isWalkedFile` accepts: not a folder and not a submodule. Mode is not stored.
 
-A branch is **fresh** when its `head_file_branch` row has `no_room = 0` and `fold_ready = 1` and the same `head_commit_id` as the branch row. Any other state means "do not use the rows". This also catches a head moved by an older release that does not know the table.
+A branch is **fresh** when its `head_file_branch` row has `no_room = 0` and the current `fold_ready` (2) and the same `head_commit_id` as the branch row. Any other state means "do not use the rows". This also catches a head moved by an older release that does not know the table.
 
 ### Where the tables are declared
 

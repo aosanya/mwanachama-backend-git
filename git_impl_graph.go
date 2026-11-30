@@ -476,7 +476,7 @@ func (m *gitManager) graphAnswer(ctx context.Context, q *gorm.DB, req QueryGraph
 
 func (m *gitManager) queryGraphFromHeadFiles(ctx context.Context, branch models.Branch, req QueryGraphRequest, limit int) (GraphResult, bool, error) {
 	freshKey := `(SELECT hb.branch_key FROM head_file_branch hb
-		WHERE hb.branch_id = ? AND hb.no_room = 0 AND hb.fold_ready = 1 AND hb.head_commit_id = ?)`
+		WHERE hb.branch_id = ? AND hb.no_room = 0 AND hb.fold_ready = ` + headFoldVersionText + ` AND hb.head_commit_id = ?)`
 	files := `SELECT max(f.rowid) FROM head_file h JOIN ` + m.tables.Blobs + ` f
 		ON f.sha = lower(hex(h.blob_sha)) AND f.path = h.path AND f.deleted = false
 		WHERE h.branch_key = ` + freshKey
