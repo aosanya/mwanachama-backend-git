@@ -1,6 +1,6 @@
 # The objects store
 
-Hub issue G135, phase 2 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). The store holds object bytes by SHA in numbered database files next to `repo.db`. Phase 3 (G136) wires the read and write paths of a repository folder through it: see [file bytes](file-bytes.md).
+Hub issue G135, phase 2 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). The store holds object bytes by SHA in numbered database files next to `repo.db`. Phase 3 (G136) wires the read and write paths of a repository folder through it: see [file bytes](file-bytes.md). Trees and commits are not put in the store. They are rows of entries and fields in `repo.db`: see [trees and commits](trees-and-commits.md).
 
 ## Files
 

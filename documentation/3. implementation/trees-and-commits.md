@@ -1,0 +1,109 @@
+# Trees and commits as entries and fields
+
+Hub issue G142, phase 9 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). In a repository folder a tree is one row holding its entries and a commit is one row holding its fields. Their raw bytes are rebuilt from those rows and checked against the SHA. A path is found by walking trees from the commit's root, one tree per folder, at any depth.
+
+## Which repositories
+
+| Repository | Trees and commits | Reads |
+|------------|-------------------|-------|
+| A `RepoFile` on `repo.db` (a repository folder) | Stored as entries and fields, as on this page | Walk trees |
+| A `RepoFile` on any other file name (old single-file layout, until G139) | Written as before: one tree row per path with raw bytes | Walk trees, since its rows carry raw bytes. Reading file bytes still answers `ErrRepositoryMustBeConverted` (G136) |
+| The shared-database manager (`NewGitManager` with no `RepoFile`) | Unchanged | Unchanged: the recursive query `BlobsAtCommit` |
+
+`treesAsEntries()` (the bytes live in the objects store) chooses how trees and commits are written. `readsByWalking()` (any `RepoFile`) chooses how they are read. The blueprint is unchanged. The shared-database manager still needs `tree_blob`, `tree_subtree`, `data` and the tree row's `path`.
+
+## What a row holds
+
+| Object | Row in a repository folder | Raw bytes kept when |
+|--------|----------------------------|---------------------|
+| Tree | One row per SHA: `sha`, `entries` (JSON list of name, mode, SHA), `size`. No `path`. | The entries, written in their stored order, do not give back the same bytes. Examples are a mode written `040000` instead of `40000`, or entries out of git's order. |
+| Commit | `sha`, tree (`tree_id`), parents (`commit_parent`), author and committer name, email and time, message, `size` | The fields do not regenerate the SHA: a `gpgsig`, `encoding` or `mergetag` header, a time zone other than UTC, or an empty pushed author |
+| Blob | As in G136: a row per write or per pushed path, with its path. Bytes are in the objects files. | Never |
+
+Entry modes are stored as six octal digits (`100644`, `040000`). The reader accepts every spelling G136 wrote (`100644`, `0100644`, `040000`, `0040000`, `40000`).
+
+| File | Holds |
+|------|-------|
+| `treeentries.go` | Entry rows, mode parsing, encoding entries to bytes, `treeRegenerates`, git's tree order |
+| `commitfields.go` | `regeneratedCommitBytes`, `commitRegenerates` |
+| `treerows.go` | `storeTree`, `loadTree`, `storedTreeBytes` |
+| `treewalk.go` | `treeAt`, `fileAt`, `filesUnder`, `replaceAt` |
+| `treereads.go` | `rootTreeOf`, the walked `ReadFile`, `ListDirectory` and file list of a commit |
+| `commitrows.go` | `commitLinksOf` (tree and parent SHAs in batches), `storedCommitBytes`, the `Log` check |
+| `folderwrites.go` | The folder route of `WriteFile`, merge and rebase; `storeCommit`, `storeTreesOfFiles`, the root links |
+
+## Writing
+
+| Path | What happens |
+|------|--------------|
+| `WriteFile`, `DeleteFile` | `replaceAt` loads the trees on the path, changes one entry, and stores only those trees. A file three folders deep adds four trees whatever the file count. A rewritten file keeps its mode. A folder left empty is dropped. Deleting the last file leaves the empty tree as root. |
+| Merge, rebase | `storeTreesOfFiles` builds the trees of the merged file map and stores each tree once by SHA. The merge algorithm is unchanged (G143). |
+| Push, tag push, fetch | Each tree read from the pack is stored once by SHA (`pushedTreeRowID`, `fetchedTreeRowID`). A pushed commit keeps raw bytes only when its fields do not regenerate it (`commitDataToKeep`). |
+
+A commit counts as recorded when its row has raw bytes or a size (`commitObjectRecorded`). Without this, a second push would walk the whole history again.
+
+New trees are sorted in git's own order, where a folder compares as its name plus `/`. go-git's `Tree.Encode` sorts by plain name and puts a folder `a` before `a.txt`, which `git fsck` rejects. The shared manager's `buildNestedTrees` keeps its own order.
+
+Writing through a file (`top.txt/inside`) or onto a folder (`a/b` when `a/b` is a folder) is refused with a plain error. Before G142, such a write made a tree with two entries of the same name.
+
+### `tree_blob` and `tree_subtree` stay until G143
+
+Graph neighbourhood moves from a file to its tree and on to other files through `tree_blob` rows (`has_blob` edges in `NeighborhoodEdges`). `TestRepoFileFeatures_GetNeighborhood` pins that. The owner answered Q-53 with option A. Repository folders keep writing the link rows until G143 rebuilds graph neighbourhood from trees, and G143 then stops them.
+
+- A tool write, merge or rebase links its root tree row to the row of every file of the commit (`linkRootToEveryFile`, `linkRootToBlobs`). Failures are logged and not fatal, as before.
+- A push or fetch links each tree to its direct files and folders, as G146 left it.
+
+These rows grow with files x commits until G143. No read in a repository folder uses them: `TestNoTreeLinks_ReadsListsDiffsAndClonesAnswerWithTheLinkTablesDropped` drops both tables and still reads, lists, writes, diffs and clones.
+
+## Reading
+
+| Call | How |
+|------|-----|
+| `ReadFile`, `DeleteFile` lookup | `fileAt` walks from the root tree. A missing name, a folder or a path through a file answers `ErrFileNotFound`, as before. |
+| `ListDirectory` | The entries of the one tree of the folder. A missing folder or a file answers `ErrFileNotFound`. An empty repository lists nothing. |
+| `allBlobsAtCommit` (Diff, Log by path, graph, merge, rebase, edge copy) | `filesUnder` the root. Diff, Log, merge and graph logic is unchanged until G143. |
+| Clone and fetch serving | `storedTreeBytes` and `storedCommitBytes`: raw bytes when the row has them, otherwise rebuilt from the row. An object whose bytes do not hash to its SHA is not served. |
+| `Log` | Every commit kept as fields is rebuilt and checked, using two batched queries per call. A mismatch answers `ErrContentTampered`. |
+
+A file is matched to its blob row by SHA and path. Rows are fetched in batches of 500, and the newest row (highest rowid) wins. A tree entry with no blob row is answered from the entry, with its size taken from the objects store. Blob rows keep their path in this phase, so `resolveHitPaths` of full-text search (G144) is unchanged.
+
+`loadTree` checks every tree it reads. Forged entries or forged raw bytes answer `ErrContentTampered` on a read, and are not served to a clone.
+
+## Rows written by G136, until G139 converts them
+
+A repository folder written before G142 has one tree row per path, holding raw bytes, entries in the old spellings and a path. It also has a `tree_blob` link for every file of every tool-written commit, and a commit row with raw bytes for each commit.
+
+| Old row | Meaning now |
+|---------|-------------|
+| Tree row with raw bytes | Read as it is. Its raw bytes are hashed and used, and its entries column is ignored. It is never rewritten. A new tree with the same SHA reuses it. |
+| Duplicate tree rows of one SHA at different paths | Any one of them serves. The paths are ignored. |
+| Tree row with neither raw bytes nor entries (a fetch stub) | A read of that commit uses the old recursive query over the link rows. A write on top rebuilds the trees from those links and fills the stub (`walkableRootOf`). |
+| Commit row with raw bytes | Served and checked by its raw bytes, as before |
+| `tree_blob`, `tree_subtree` rows | Kept. Graph neighbourhood still uses them, and reads only use them for a stub. |
+
+`TestG136Rows_*` rebuilds that shape and checks that reads, Log, a clone and a tool write on top all keep working.
+
+## Acceptance set
+
+The 2. design page names the acceptance set as the feature suite plus nested-path tests written first in G142. Those tests are listed here, since that page is not edited from this phase.
+
+| Test | Pins |
+|------|------|
+| `repofile_features_*_test.go` (51 operations, `TestRepoFileFeatures_Inventory`) | Every operation on a repository folder |
+| `acceptance_nested_paths_test.go` | Read, refusal, listing, diff, Log by path, merge and clone at depths 1 to 9, on the shared manager and on a folder |
+| `acceptance_commit_bytes_test.go` | Signed, encoded, +0530 and UTC commits pushed and cloned byte-identical, with a tool write on top |
+| `acceptance_g136_rows_test.go` | A folder in the G136 shape reads, clones and takes a tool write |
+
+## Tests
+
+| Test | Proves |
+|------|--------|
+| `trees_changed_only_test.go` | A write adds only the trees on its path (4 for a file 3 deep, 1 at the root). A delete adds 3. |
+| `tree_commit_rows_test.go` | After a tool write, a merge or a push, there is one row per tree SHA with entries and no raw bytes, and a commit with no raw bytes unless it has extra headers or another time zone. A zero-padded tree keeps its raw bytes and clones identical. |
+| `no_tree_links_test.go` | Reads, a write, Diff and a clone work with both link tables dropped. The shared manager still fills `tree_blob`. |
+| `tampered_trees_test.go` | A forged tree entry is refused on read and not served to a clone. A forged commit message fails Log. A forged author is not served, and the clone stops at the parent through the nearest-stored-commit rule. |
+| `commitrows_test.go` | A commit listed twice, in two batches of 500, keeps its parents once. `Log` of a long history with merges lists a commit more than once, and a doubled parent list made a good merge commit look forged. `TestRepoFileConcurrency_ManyAgentsMergeIntoOneRepositoryFile` found it. |
+| `clone_regenerated_test.go` | Trees and commits without raw bytes clone byte-identical. A commit with no tree is not served. |
+| `treeentries_test.go`, `commitfields_test.go`, `treerows_test.go`, `treewalk_test.go`, `folderwrites_test.go` | The parts on their own |
+
+The red tests were first shown failing on main by assertion, before the code that makes them pass. The order is in the issue's Log.

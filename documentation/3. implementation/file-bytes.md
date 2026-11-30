@@ -1,6 +1,6 @@
 # File bytes in the objects files
 
-Hub issue G136, phase 3 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). In a repository folder every file's bytes are written once, raw, into the objects files ([objects store](objects-store.md)) and read from there. `repo.db` keeps the blob row with its path, name, extension, size and encoding, and nothing else of the content.
+Hub issue G136, phase 3 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). In a repository folder every file's bytes are written once, raw, into the objects files ([objects store](objects-store.md)) and read from there. `repo.db` keeps the blob row with its path, name, extension, size and encoding, and nothing else of the content. Trees and commits are rows of entries and fields since G142: see [trees and commits](trees-and-commits.md).
 
 ## Which repositories
 
