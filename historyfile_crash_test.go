@@ -27,7 +27,7 @@ func crashMidMove(t *testing.T, crash historyCrash) (*historyFixture, map[string
 	if crash.deleted {
 		f.deleteRowsFromRepo(t, repoDB, rows)
 	}
-	saveHistorySegment(t, repoDB, path, historySegment{number: 1, rowCount: copied, pending: crash.pending, vacuumDue: crash.vacuumDue})
+	saveHistorySegment(t, repoDB, path, handSegment{number: 1, rowCount: copied, pending: crash.pending, vacuumDue: crash.vacuumDue})
 	if err := repoDB.Close(); err != nil {
 		t.Fatalf("close repository index: %v", err)
 	}

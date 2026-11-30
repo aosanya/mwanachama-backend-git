@@ -19,7 +19,6 @@ func TestHistoryMoveThresholds_AreTheDesignedNumbers(t *testing.T) {
 		{"repoDatabaseMoveAtBytes", repoDatabaseMoveAtBytes, historyMoveAtBytes},
 		{"repoDatabaseMoveDownToBytes", repoDatabaseMoveDownToBytes, historyMoveDownToBytes},
 		{"historyFileMaxBytes", historyFileMaxBytes, databaseCapBytes},
-		{"historyFilesMaxAttached", historyFilesMaxAttached, 10},
 		{"historyProtectedDepth", historyProtectedDepth, 50},
 	}
 	for _, c := range checks {

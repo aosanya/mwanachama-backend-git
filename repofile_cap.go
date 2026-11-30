@@ -10,6 +10,11 @@ const (
 	repoFileMaxBytes   = 40000000
 	repoFileMaxPages   = repoFileMaxBytes / repoFilePageBytes
 	databaseFullSignal = "database or disk is full"
+
+	repoDatabaseMoveAtBytes     = 30000000
+	repoDatabaseMoveDownToBytes = 20000000
+	historyFileMaxBytes         = repoFileMaxBytes
+	historyProtectedDepth       = 50
 )
 
 func repoFileDSN(path string) string {

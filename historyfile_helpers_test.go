@@ -414,7 +414,7 @@ func (f *historyFixture) deleteRowsFromRepo(t *testing.T, repoDB *sql.DB, rows h
 	}
 }
 
-type historySegment struct {
+type handSegment struct {
 	number                     int
 	rowCount                   int
 	sealed, pending, vacuumDue bool
@@ -427,7 +427,7 @@ func historyFlag(b bool) int {
 	return 0
 }
 
-func saveHistorySegment(t *testing.T, repoDB *sql.DB, path string, s historySegment) {
+func saveHistorySegment(t *testing.T, repoDB *sql.DB, path string, s handSegment) {
 	t.Helper()
 	if _, err := repoDB.Exec(historySegmentDDL); err != nil {
 		t.Fatalf("create history_segment: %v", err)

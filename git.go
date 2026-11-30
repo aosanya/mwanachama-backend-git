@@ -443,6 +443,7 @@ type gitManager struct {
 
 	singleRepository bool
 	blobBytes        blobBytes
+	history          *historyFiles
 }
 
 // NewGitManager constructs a [GitManager] reading and writing the fifteen

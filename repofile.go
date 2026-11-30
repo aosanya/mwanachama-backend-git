@@ -19,6 +19,7 @@ type RepoFile struct {
 	path    string
 	sql     *sql.DB
 	objects *ObjectStore
+	history *historyFiles
 }
 
 func withSingleRepository() Option {
@@ -51,19 +52,39 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "blob bytes", err)
 	}
+	history, err := openHistoryFiles(path, handle)
+	if err != nil {
+		closeObjectStore(objects)
+		_ = handle.Close()
+		return nil, openRepoFileFailed(path, "history files", err)
+	}
 	searcher, err = folderSearcherWhenNoneGiven(path, s, searcher)
 	if err != nil {
 		closeObjectStore(objects)
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "file search", err)
 	}
-	manager, err := NewGitManager(db, s, pub, locker, searcher, append(opts, withSingleRepository(), withBlobBytes(bytesHome))...)
+	manager, err := NewGitManager(db, s, pub, locker, searcher, append(opts, withSingleRepository(), withBlobBytes(bytesHome), withHistoryFiles(history))...)
 	if err != nil {
 		closeObjectStore(objects)
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "manager", err)
 	}
-	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects}, nil
+	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects, history: history}, nil
+}
+
+func openHistoryFiles(path string, handle *sql.DB) (*historyFiles, error) {
+	if filepath.Base(path) != repoDatabaseName {
+		return nil, nil
+	}
+	if err := createHistorySegmentTable(handle); err != nil {
+		return nil, err
+	}
+	return newHistoryFiles(filepath.Dir(path)), nil
+}
+
+func withHistoryFiles(history *historyFiles) Option {
+	return func(m *gitManager) { m.history = history }
 }
 
 func openRepoFileFailed(path, step string, err error) error {
@@ -97,6 +118,9 @@ func closeObjectStore(store *ObjectStore) {
 func (r *RepoFile) Path() string { return r.path }
 
 func (r *RepoFile) Close() error {
+	if r.history != nil {
+		_ = r.history.Close()
+	}
 	var objectsErr error
 	if r.objects != nil {
 		objectsErr = r.objects.Close()

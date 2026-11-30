@@ -26,7 +26,7 @@ func spreadOverTwelveHistoryFiles(t *testing.T) (*historyFixture, map[string]str
 		case historyManyFiles:
 			copied = f.copyRowsInto(t, repoDB, path, rest)
 		}
-		saveHistorySegment(t, repoDB, path, historySegment{number: number, rowCount: copied, sealed: number < historyManyFiles})
+		saveHistorySegment(t, repoDB, path, handSegment{number: number, rowCount: copied, sealed: number < historyManyFiles})
 	}
 	f.deleteRowsFromRepo(t, repoDB, oldest)
 	f.deleteRowsFromRepo(t, repoDB, rest)
