@@ -93,3 +93,29 @@ func (m *gitManager) storedCommitBytes(ctx context.Context, sha string) ([]byte,
 	}
 	return nil, false, nil
 }
+
+func (m *gitManager) commitFieldChecker(ctx context.Context, commits []models.Commit) (func(models.Commit) error, error) {
+	if !m.treesAsEntries() {
+		return func(models.Commit) error { return nil }, nil
+	}
+	var recordedAsFields []models.Commit
+	for _, c := range commits {
+		if c.Data == "" && c.Size > 0 {
+			recordedAsFields = append(recordedAsFields, c)
+		}
+	}
+	links, err := m.commitLinksOf(ctx, recordedAsFields)
+	if err != nil {
+		return nil, err
+	}
+	return func(c models.Commit) error {
+		link, recorded := links[c.ID]
+		if !recorded {
+			return nil
+		}
+		if _, ok := commitBytesFrom(c, link); !ok {
+			return fmt.Errorf("commit %s: %w", shortSHA(c.SHA), ErrContentTampered)
+		}
+		return nil
+	}, nil
+}

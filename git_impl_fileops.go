@@ -553,6 +553,10 @@ func (m *gitManager) Log(ctx context.Context, branchID string, filter LogFilter)
 		return nil, fmt.Errorf("Log: %w", err)
 	}
 
+	checkFields, err := m.commitFieldChecker(ctx, commits)
+	if err != nil {
+		return nil, fmt.Errorf("Log: %w", err)
+	}
 	out := make([]CommitEntry, 0, len(commits))
 	for _, c := range commits {
 		if filter.Path != "" {
@@ -561,6 +565,9 @@ func (m *gitManager) Log(ctx context.Context, branchID string, filter LogFilter)
 			}
 		}
 		if err := verifyCommitObject(c); err != nil {
+			return nil, fmt.Errorf("Log: %w", err)
+		}
+		if err := checkFields(c); err != nil {
 			return nil, fmt.Errorf("Log: %w", err)
 		}
 		out = append(out, commitToEntry(c))

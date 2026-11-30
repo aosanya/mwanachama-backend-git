@@ -1,5 +1,3 @@
-//go:build g142red
-
 package mwanachamagit
 
 import (
