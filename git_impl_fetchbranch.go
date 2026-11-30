@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -148,11 +149,17 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 		}
 	}
 
-	repo, newCloneDir, err := m.deepenClone(ctx, branchName, sourceURL)
+	repo, newCloneDir, err := m.deepenClone(ctx, repoID, jobID, branchName, sourceURL)
 	if err != nil {
 		fail(fmt.Sprintf("full clone branch=%q: %v", branchName, plainCloneError(err)))
 		return
 	}
+	copyIsKept := false
+	defer func() {
+		if !copyIsKept {
+			removeFetchCopy(newCloneDir)
+		}
+	}()
 
 	ref, err := findBranchRef(repo, branchName)
 	if err != nil {
@@ -172,6 +179,7 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 		failStoring("store fetched branch", err)
 		return
 	}
+	copyIsKept = true
 
 	bg := context.Background()
 	m.recordCommitInCatalog(bg, repoID, head)
@@ -266,19 +274,11 @@ func (m *gitManager) recordFetchFailure(ctx context.Context, jobID, branchID, ms
 	}
 }
 
-// deepenClone performs a fresh full (non-shallow) single-branch clone of
-// branchName from sourceURL into a new temp directory and returns the opened
-// repository.
-//
-// A fresh clone is used instead of deepening the existing shallow clone because
-// go-git v5 has no reliable Unshallow option: fetching into a shallow repo
-// where the tip SHA already exists returns NoErrAlreadyUpToDate without
-// fetching parent commits, leaving the object store incomplete.
-func (m *gitManager) deepenClone(ctx context.Context, branchName, sourceURL string) (*gogit.Repository, string, error) {
+func (m *gitManager) deepenClone(ctx context.Context, repoID, jobID, branchName, sourceURL string) (*gogit.Repository, string, error) {
 	if sourceURL == "" {
 		return nil, "", fmt.Errorf("deepenClone: source_url is empty for branch %q", branchName)
 	}
-	dir, err := cloneRootDir(branchName + "-full")
+	dir, err := cloneRootDir(fetchCopyName(repoID, jobID, branchName))
 	if err != nil {
 		return nil, "", fmt.Errorf("deepenClone: create temp dir: %w", err)
 	}
@@ -290,9 +290,20 @@ func (m *gitManager) deepenClone(ctx context.Context, branchName, sourceURL stri
 		Tags:          gogit.NoTags,
 	})
 	if err != nil {
+		removeFetchCopy(dir)
 		return nil, "", fmt.Errorf("deepenClone: clone branch %q: %w", branchName, err)
 	}
 	return repo, dir, nil
+}
+
+func fetchCopyName(repoID, jobID, branchName string) string {
+	return repoID + "-" + jobID + "-" + strings.ReplaceAll(branchName, "/", "_") + "-full"
+}
+
+func removeFetchCopy(dir string) {
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("[fetchbranch] WARNING could not remove the copy %s: %v", dir, err)
+	}
 }
 
 // walkCommitsOnly walks all commits reachable from ref and upserts Commit
