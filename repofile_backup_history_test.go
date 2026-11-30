@@ -342,7 +342,6 @@ func TestFolderBackup_RepoDbNamingAHistoryFileTheSourceLacksFailsTheRun(t *testi
 }
 
 func TestFolderBackup_BackupOfARepositoryWithMovedRowsRestoresAndReadsEveryOldCommit(t *testing.T) {
-	t.Skip("waits for the move and the reads through history files, TD-7268 and TD-7269")
 	f := newHistoryFixture(t)
 	f.fillTo(t, historyFillOverBytes)
 	if _, err := f.rf.WriteFile(context.Background(), WriteFileRequest{BranchID: f.trigger.ID, Path: "d.txt", Content: "delta\n"}); err != nil {
