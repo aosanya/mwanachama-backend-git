@@ -101,7 +101,7 @@ func (s *ObjectStore) rollOver(active *objectSegmentRow, db *sql.DB) error {
 		return err
 	}
 	if count == 0 {
-		return ErrObjectTooLarge
+		return hiddenStorageFailure(ErrFileTooLarge, fmt.Errorf("%w in %s", ErrObjectTooLarge, s.dir))
 	}
 	used, err := usedDatabaseBytes(db)
 	if err != nil {

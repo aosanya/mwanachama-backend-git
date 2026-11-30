@@ -42,11 +42,11 @@ func (s *ObjectStore) maxFilePages() int64 {
 func (s *ObjectStore) createObjectsFile(number int) (*sql.DB, error) {
 	db, err := openObjectstoreDatabase(ObjectsFilePath(s.dir, number), objectstoreModeCreate, s.maxFilePages())
 	if err != nil {
-		return nil, fmt.Errorf("create objects file %d: %w", number, err)
+		return nil, repositoryUnreadable(fmt.Errorf("create objects file %d in %s: %w", number, s.dir, err))
 	}
 	if err := createObjectTables(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("create objects file %d: %w", number, err)
+		return nil, repositoryUnreadable(fmt.Errorf("create objects file %d in %s: %w", number, s.dir, err))
 	}
 	s.files[number] = db
 	return db, nil
@@ -57,7 +57,7 @@ func (s *ObjectStore) requireObjectsFile(number int) error {
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			s.dropHandle(number)
-			return fmt.Errorf("%w: %s", ErrObjectsFileMissing, path)
+			return repositoryUnreadable(fmt.Errorf("%w: %s", ErrObjectsFileMissing, path))
 		}
 		return err
 	}
@@ -84,12 +84,12 @@ func (s *ObjectStore) fileHandle(segment *objectSegmentRow) (*sql.DB, error) {
 	}
 	db, err := openObjectstoreDatabase(ObjectsFilePath(s.dir, segment.number), mode, s.maxFilePages())
 	if err != nil {
-		return nil, fmt.Errorf("open objects file %d: %w", segment.number, err)
+		return nil, repositoryUnreadable(fmt.Errorf("open objects file %d in %s: %w", segment.number, s.dir, err))
 	}
 	if mode == objectstoreModeReadWrite {
 		if err := createObjectTables(db); err != nil {
 			_ = db.Close()
-			return nil, fmt.Errorf("open objects file %d: %w", segment.number, err)
+			return nil, repositoryUnreadable(fmt.Errorf("open objects file %d in %s: %w", segment.number, s.dir, err))
 		}
 	}
 	s.files[segment.number] = db

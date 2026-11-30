@@ -119,13 +119,13 @@ func (c *RepoFileCache[H]) acquire(path string) (*repoFileEntry[H], error) {
 			delete(c.entries, victim.path)
 			if err := c.closeHandle(victim.handle); err != nil {
 				c.cond.Broadcast()
-				return nil, fmt.Errorf("close %s: %w", victim.path, err)
+				return nil, repositoryUnreadable(fmt.Errorf("close %s: %w", victim.path, err))
 			}
 		}
 		handle, err := c.open(path)
 		if err != nil {
 			c.cond.Broadcast()
-			return nil, fmt.Errorf("open %s: %w", path, err)
+			return nil, repositoryUnreadable(fmt.Errorf("open %s: %w", path, err))
 		}
 		entry := &repoFileEntry[H]{path: path, handle: handle, refs: 1}
 		entry.node = c.recency.PushFront(entry)

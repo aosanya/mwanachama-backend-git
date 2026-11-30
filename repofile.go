@@ -35,35 +35,39 @@ func OpenRepoFile(
 ) (*RepoFile, error) {
 	db, err := gorm.Open(sqlite.Open(repoFileDSN(path)), &gorm.Config{})
 	if err != nil {
-		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
+		return nil, openRepoFileFailed(path, "open", err)
 	}
 	handle, err := db.DB()
 	if err != nil {
-		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
+		return nil, openRepoFileFailed(path, "open", err)
 	}
 	handle.SetMaxOpenConns(1)
 	if err := Provision(db, s); err != nil {
 		_ = handle.Close()
-		return nil, fmt.Errorf("OpenRepoFile %s: provision: %w", path, err)
+		return nil, openRepoFileFailed(path, "provision", err)
 	}
 	objects, bytesHome, err := openBlobBytes(path)
 	if err != nil {
 		_ = handle.Close()
-		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
+		return nil, openRepoFileFailed(path, "blob bytes", err)
 	}
 	searcher, err = folderSearcherWhenNoneGiven(path, s, searcher)
 	if err != nil {
 		closeObjectStore(objects)
 		_ = handle.Close()
-		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
+		return nil, openRepoFileFailed(path, "file search", err)
 	}
 	manager, err := NewGitManager(db, s, pub, locker, searcher, append(opts, withSingleRepository(), withBlobBytes(bytesHome))...)
 	if err != nil {
 		closeObjectStore(objects)
 		_ = handle.Close()
-		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
+		return nil, openRepoFileFailed(path, "manager", err)
 	}
 	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects}, nil
+}
+
+func openRepoFileFailed(path, step string, err error) error {
+	return repositoryUnreadable(fmt.Errorf("OpenRepoFile %s: %s: %w", path, step, err))
 }
 
 func openBlobBytes(path string) (*ObjectStore, blobBytes, error) {

@@ -63,7 +63,7 @@ func repositoryStorePath(folder, name string) string {
 func requireRepositoryDatabaseFile(path string) error {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: %s", ErrRepoDatabaseMissing, path)
+			return repositoryUnreadable(fmt.Errorf("%w: %s", ErrRepoDatabaseMissing, path))
 		}
 		return err
 	}

@@ -72,16 +72,16 @@ func OpenObjectStore(dir string, opts ...ObjectStoreOption) (*ObjectStore, error
 	}
 	repo, err := openObjectstoreDatabase(s.repoDatabasePath(), objectstoreModeReadWrite, repoFileMaxPages)
 	if err != nil {
-		return nil, fmt.Errorf("open object store %s: %w", dir, err)
+		return nil, repositoryUnreadable(fmt.Errorf("open object store %s: %w", dir, err))
 	}
 	s.repo = repo
 	if err := createSegmentTable(repo); err != nil {
 		_ = repo.Close()
-		return nil, fmt.Errorf("open object store %s: %w", dir, err)
+		return nil, repositoryUnreadable(fmt.Errorf("open object store %s: %w", dir, err))
 	}
 	if err := s.refreshSegments(); err != nil {
 		_ = repo.Close()
-		return nil, fmt.Errorf("open object store %s: %w", dir, err)
+		return nil, repositoryUnreadable(fmt.Errorf("open object store %s: %w", dir, err))
 	}
 	return s, nil
 }
@@ -139,7 +139,7 @@ func (s *ObjectStore) repoDatabasePath() string {
 func (s *ObjectStore) requireRepoDatabase() error {
 	if _, err := os.Stat(s.repoDatabasePath()); err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", ErrRepoDatabaseMissing, s.repoDatabasePath())
+			return repositoryUnreadable(fmt.Errorf("%w: %s", ErrRepoDatabaseMissing, s.repoDatabasePath()))
 		}
 		return err
 	}
