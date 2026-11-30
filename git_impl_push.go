@@ -295,7 +295,7 @@ func (m *gitManager) commitRowExists(ctx context.Context, sha string) (bool, err
 
 func (m *gitManager) upsertTreeIdempotent(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, pathPrefix, now string) (string, error) {
 	treeSHA := tree.Hash.String()
-	existingID, err := m.findRowIDBySHAAndPath(ctx, m.tables.Trees, treeSHA, pathPrefix)
+	existingID, err := m.pushedTreeRowID(ctx, repo, tree, pathPrefix)
 	if err != nil {
 		return "", err
 	}
@@ -316,6 +316,18 @@ func (m *gitManager) upsertTreeIdempotent(ctx context.Context, repo *gogit.Repos
 		return "", fmt.Errorf("create tree %s path=%q: %w", shortSHA(treeSHA), pathPrefix, err)
 	}
 	return treeRow.ID, m.linkTreeEntries(ctx, repo, tree, treeRow.ID, pathPrefix, now)
+}
+
+func (m *gitManager) pushedTreeRowID(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, pathPrefix string) (string, error) {
+	if !m.treesAsEntries() {
+		return m.findRowIDBySHAAndPath(ctx, m.tables.Trees, tree.Hash.String(), pathPrefix)
+	}
+	raw, err := encodedBytes(repo, gogitplumbing.TreeObject, tree.Hash)
+	if err != nil {
+		return "", fmt.Errorf("read tree %s: %w", shortSHA(tree.Hash.String()), err)
+	}
+	id, _, err := m.storeTree(ctx, raw)
+	return id, err
 }
 
 type linkedRowKey struct {

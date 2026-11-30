@@ -30,7 +30,7 @@ func (m *gitManager) storePushedObjects(ctx context.Context, repo *gogit.Reposit
 		if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("sha = ?", hash.String()).First(&row).Error; err != nil {
 			return fmt.Errorf("find commit row %s: %w", shortSHA(hash.String()), err)
 		}
-		if row.Data != "" {
+		if m.commitObjectRecorded(row) {
 			continue
 		}
 		commit, err := repo.CommitObject(hash)
@@ -53,7 +53,7 @@ func (m *gitManager) storePushedObjects(ctx context.Context, repo *gogit.Reposit
 			return err
 		}
 		err = m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", row.ID).Updates(map[string]any{
-			"data":          base64.StdEncoding.EncodeToString(raw),
+			"data":          m.commitDataToKeep(row, commit, raw),
 			"size":          int64(len(raw)),
 			"tree_id":       rootID,
 			"repository_id": repoRow.ID,
@@ -78,27 +78,10 @@ func (m *gitManager) storeTreeObjects(ctx context.Context, repo *gogit.Repositor
 	}
 	done[tree.Hash] = true
 
-	raw, err := encodedBytes(repo, gogitplumbing.TreeObject, tree.Hash)
-	if err != nil {
-		return fmt.Errorf("read tree bytes %s: %w", shortSHA(tree.Hash.String()), err)
-	}
-	entries := make([]storedTreeEntry, 0, len(tree.Entries))
-	for _, e := range tree.Entries {
-		entries = append(entries, storedTreeEntry{Name: e.Name, Mode: e.Mode.String(), SHA: e.Hash.String()})
-	}
-	entriesJSON, err := json.Marshal(entries)
-	if err != nil {
-		return fmt.Errorf("encode tree entries %s: %w", shortSHA(tree.Hash.String()), err)
-	}
-	err = m.db.WithContext(ctx).Table(m.tables.Trees).
-		Where("sha = ? AND (data = '' OR data IS NULL)", tree.Hash.String()).
-		Updates(map[string]any{
-			"data":    base64.StdEncoding.EncodeToString(raw),
-			"size":    int64(len(raw)),
-			"entries": string(entriesJSON),
-		}).Error
-	if err != nil {
-		return fmt.Errorf("store tree %s: %w", shortSHA(tree.Hash.String()), err)
+	if !m.treesAsEntries() {
+		if err := m.storeLinkedTreeBytes(ctx, repo, tree); err != nil {
+			return err
+		}
 	}
 
 	for _, entry := range tree.Entries {
@@ -131,4 +114,45 @@ func (m *gitManager) storeBlobObject(ctx context.Context, hash gogitplumbing.Has
 		return fmt.Errorf("store blob %s: %w", shortSHA(hash.String()), err)
 	}
 	return nil
+}
+
+func (m *gitManager) storeLinkedTreeBytes(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree) error {
+	raw, err := encodedBytes(repo, gogitplumbing.TreeObject, tree.Hash)
+	if err != nil {
+		return fmt.Errorf("read tree bytes %s: %w", shortSHA(tree.Hash.String()), err)
+	}
+	entries := make([]storedTreeEntry, 0, len(tree.Entries))
+	for _, e := range tree.Entries {
+		entries = append(entries, storedTreeEntry{Name: e.Name, Mode: e.Mode.String(), SHA: e.Hash.String()})
+	}
+	entriesJSON, err := json.Marshal(entries)
+	if err != nil {
+		return fmt.Errorf("encode tree entries %s: %w", shortSHA(tree.Hash.String()), err)
+	}
+	err = m.db.WithContext(ctx).Table(m.tables.Trees).
+		Where("sha = ? AND (data = '' OR data IS NULL)", tree.Hash.String()).
+		Updates(map[string]any{
+			"data":    base64.StdEncoding.EncodeToString(raw),
+			"size":    int64(len(raw)),
+			"entries": string(entriesJSON),
+		}).Error
+	if err != nil {
+		return fmt.Errorf("store tree %s: %w", shortSHA(tree.Hash.String()), err)
+	}
+	return nil
+}
+
+func (m *gitManager) commitObjectRecorded(row models.Commit) bool {
+	return row.Data != "" || (m.treesAsEntries() && row.Size > 0)
+}
+
+func (m *gitManager) commitDataToKeep(row models.Commit, commit *gogitobject.Commit, raw []byte) string {
+	parents := make([]string, len(commit.ParentHashes))
+	for i, p := range commit.ParentHashes {
+		parents[i] = p.String()
+	}
+	if m.treesAsEntries() && commitRegenerates(row, commit.TreeHash.String(), parents) {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(raw)
 }

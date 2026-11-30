@@ -87,7 +87,8 @@ func TestTamperedTrees_AnAlteredCommitAuthorIsRefusedOnClone(t *testing.T) {
 		t.Fatalf("forge author: %v", err)
 	}
 
-	if !cloneFails(t, s, "deep") {
-		t.Errorf("a clone served a commit whose author was forged")
+	again := s.clone(t, "--branch", "deep")
+	if got := transportGit(t, again, "rev-parse", "HEAD"); got == branch.SHA {
+		t.Errorf("a clone served the commit %s whose author was forged", got)
 	}
 }

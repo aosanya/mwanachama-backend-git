@@ -7,7 +7,7 @@ import (
 	"github.com/aosanya/mwanachama-backend-git/models"
 )
 
-func dropRegeneratableRawBytes(t *testing.T, m *gitManager) (trees, commits int) {
+func dropRegeneratableRawBytes(t *testing.T, m *gitManager) {
 	t.Helper()
 	ctx := context.Background()
 	var treeRows []models.Tree
@@ -23,7 +23,6 @@ func dropRegeneratableRawBytes(t *testing.T, m *gitManager) (trees, commits int)
 		if err := m.db.Table(m.tables.Trees).Where("id = ?", row.ID).Updates(map[string]any{"data": "", "entries": spelled}).Error; err != nil {
 			t.Fatalf("drop tree data: %v", err)
 		}
-		trees++
 	}
 	var commitRows []models.Commit
 	if err := m.db.Table(m.tables.Commits).Where("data <> ''").Find(&commitRows).Error; err != nil {
@@ -40,9 +39,7 @@ func dropRegeneratableRawBytes(t *testing.T, m *gitManager) (trees, commits int)
 		if err := m.db.Table(m.tables.Commits).Where("id = ?", row.ID).Update("data", "").Error; err != nil {
 			t.Fatalf("drop commit data: %v", err)
 		}
-		commits++
 	}
-	return trees, commits
 }
 
 func TestCloneRegenerated_TreesAndCommitsWithoutRawBytesCloneByteIdentical(t *testing.T) {
@@ -53,9 +50,12 @@ func TestCloneRegenerated_TreesAndCommitsWithoutRawBytesCloneByteIdentical(t *te
 	toolWriteOnto(t, s, mustBranchID(t, s, "crafted"))
 	m := transportManager(t, s.rf)
 
-	trees, commits := dropRegeneratableRawBytes(t, m)
-	if trees == 0 || commits == 0 {
-		t.Fatalf("dropped raw bytes of %d trees and %d commits, want some of each", trees, commits)
+	dropRegeneratableRawBytes(t, m)
+	var bareTrees, bareCommits int64
+	m.db.Table(m.tables.Trees).Where("data = '' AND entries <> ''").Count(&bareTrees)
+	m.db.Table(m.tables.Commits).Where("data = '' AND tree_id <> ''").Count(&bareCommits)
+	if bareTrees == 0 || bareCommits == 0 {
+		t.Fatalf("%d trees and %d commits keep no raw bytes, want some of each", bareTrees, bareCommits)
 	}
 	again := s.clone(t, "--branch", "crafted")
 	transportGit(t, again, "fsck", "--full", "--strict")

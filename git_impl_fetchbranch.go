@@ -327,13 +327,10 @@ func (m *gitManager) walkCommitsOnly(ctx context.Context, repo *gogit.Repository
 // allBlobsAtCommit can traverse them. Returns the row ID of the created tree.
 // Recursive for subdirectories.
 func (m *gitManager) upsertTreeMetadataWithEdges(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, pathPrefix, now string) (string, error) {
-	treeSHA := tree.Hash.String()
-	treeRow := models.Tree{SHA: treeSHA, Path: pathPrefix, CreatedAt: now}
-	ensureID(&treeRow)
-	if err := m.db.WithContext(ctx).Table(m.tables.Trees).Create(&treeRow).Error; err != nil {
-		return "", fmt.Errorf("create tree %s path=%q: %w", treeSHA, pathPrefix, err)
+	treeID, err := m.fetchedTreeRowID(ctx, repo, tree, pathPrefix, now)
+	if err != nil {
+		return "", err
 	}
-	treeID := treeRow.ID
 
 	for _, entry := range tree.Entries {
 		if ctx.Err() != nil {
@@ -450,4 +447,22 @@ func findBranchRef(repo *gogit.Repository, branchName string) (*gogitplumbing.Re
 		}
 	}
 	return nil, fmt.Errorf("branch %q not found in local clone", branchName)
+}
+
+func (m *gitManager) fetchedTreeRowID(ctx context.Context, repo *gogit.Repository, tree *gogitobject.Tree, pathPrefix, now string) (string, error) {
+	treeSHA := tree.Hash.String()
+	if m.treesAsEntries() {
+		raw, err := encodedBytes(repo, gogitplumbing.TreeObject, tree.Hash)
+		if err != nil {
+			return "", fmt.Errorf("read tree %s: %w", shortSHA(treeSHA), err)
+		}
+		id, _, err := m.storeTree(ctx, raw)
+		return id, err
+	}
+	treeRow := models.Tree{SHA: treeSHA, Path: pathPrefix, CreatedAt: now}
+	ensureID(&treeRow)
+	if err := m.db.WithContext(ctx).Table(m.tables.Trees).Create(&treeRow).Error; err != nil {
+		return "", fmt.Errorf("create tree %s path=%q: %w", treeSHA, pathPrefix, err)
+	}
+	return treeRow.ID, nil
 }
