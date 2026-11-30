@@ -414,6 +414,7 @@ func (m *gitManager) updateBranchHead(ctx context.Context, branchID, newCommitID
 		return models.Branch{}, err
 	}
 	m.recordCommitInCatalog(ctx, branch.RepositoryID, commitRow)
+	m.ensureDefaultHeadFiles(ctx, branch.RepositoryID)
 	return branch, nil
 }
 

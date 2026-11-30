@@ -227,13 +227,13 @@ For one branch:
 6. If the head moved, apply the difference from the walked tree to the current tree. This is the ordinary index step, so there is no retry loop and no move is missed.
 7. Write `head_file_branch`. Commit.
 
-The lock covers the insert (55 ms for 18,388 files) and a small difference, not the walk. A push does not take the merge lock; the write lock of step 3 and the re-read of step 4 cover it.
+The lock covers the insert (55 ms for 18,388 files) and a small difference, not the walk. In the code (`rebuildHeadFiles`) the transaction of step 3 is the write lock of the repository file, which every head move takes first, so the rebuild does not take the merge lock at all; that also lets a caller that already holds the merge lock start a rebuild. A push does not take the merge lock; the write lock of step 3 and the re-read of step 4 cover it.
 
 | When | What runs |
 |------|-----------|
-| Converter | After `linkRows`, before `VACUUM`: every live branch, default first |
+| Converter | After `linkRows`, before `VACUUM`: every live branch, default first | (`rebuildEveryHeadFileList`)
 | Opening a repository, older ones included | Create the tables. Delete rows of branches that are gone. No tree is walked. |
-| After a head move, the default branch has no fresh rows | Rebuild the default branch, outside the move's transaction |
+| After a head move, the default branch has no fresh rows and is not marked `no_room` | Rebuild the default branch, outside the move's transaction (`ensureDefaultHeadFiles`, called after `updateBranchHead` and after a push into a repository folder) |
 | A query finds the default branch missing or stale | Answer from the walk, then store the walked rows if the budget allows. A failure is logged only. |
 | A head move on a branch with a stale row | The ordinary step repairs it, since it starts from the stored tree |
 | Merged branch | Not rebuilt unless it is written again |

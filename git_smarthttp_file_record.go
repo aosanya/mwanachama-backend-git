@@ -41,6 +41,7 @@ func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd
 		return err
 	}
 	m.recordCommitInCatalog(ctx, repoRow.ID, indexed.head)
+	m.ensureDefaultHeadFiles(ctx, repoRow.ID)
 	m.announcePush(ctx, repoRow, branchRef, newSHA, branchID, indexed, start)
 	m.moveWhenOverUnderLock(ctx)
 	return nil

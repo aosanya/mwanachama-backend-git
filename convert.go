@@ -181,6 +181,9 @@ func (c *converter) fill(run *convertRun) error {
 	if err := run.linkRows(); err != nil {
 		return err
 	}
+	if err := run.nm.rebuildEveryHeadFileList(run.ctx); err != nil {
+		return err
+	}
 	_, err := run.target.sql.Exec("VACUUM")
 	return err
 }

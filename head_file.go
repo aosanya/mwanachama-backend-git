@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 )
 
@@ -441,4 +442,93 @@ func (m *gitManager) removeHeadFilesOfGoneBranches(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (m *gitManager) rebuildHeadFiles(ctx context.Context, branchID string) error {
+	if m.headIndex == nil {
+		return nil
+	}
+	branch, err := m.GetBranch(ctx, branchID)
+	if errors.Is(err, ErrBranchNotFound) || (err == nil && branch.HeadCommitID == "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	root, files, err := m.walkHeadFiles(ctx, branch.HeadCommitID)
+	if err != nil {
+		return m.inHeadTransaction(ctx, func(s *gitManager) error { return s.forgetWhenTreeProblem(ctx, branchID, err) })
+	}
+	return m.inHeadTransaction(ctx, func(s *gitManager) error {
+		return s.replaceWithWalked(ctx, branchID, branch.HeadCommitID, root, files)
+	})
+}
+
+func (m *gitManager) walkHeadFiles(ctx context.Context, headCommitID string) (string, []treeFile, error) {
+	root, err := m.rootTreeOf(ctx, headCommitID)
+	if err != nil {
+		return "", nil, err
+	}
+	var files []treeFile
+	err = m.newTreeReader(ctx).collect(root, "", &files)
+	return root, files, err
+}
+
+func (m *gitManager) replaceWithWalked(ctx context.Context, branchID, walkedHead, walkedRoot string, files []treeFile) error {
+	current, err := m.GetBranch(ctx, branchID)
+	if errors.Is(err, ErrBranchNotFound) {
+		return m.forgetHeadFiles(ctx, branchID)
+	}
+	if err != nil {
+		return err
+	}
+	if m.headDropOnly {
+		return m.dropEveryHeadFileList(ctx)
+	}
+	row := headBranchRow{BranchID: branchID}
+	if err := m.replaceHeadFiles(ctx, row, walkedHead, walkedRoot, files, m.headIndex.rebuildBelowBytes, false); err != nil {
+		return err
+	}
+	if current.HeadCommitID == walkedHead {
+		return nil
+	}
+	return m.indexHeadMove(ctx, branchID, walkedHead, current.HeadCommitID, "")
+}
+
+func (m *gitManager) rebuildEveryHeadFileList(ctx context.Context) error {
+	if m.headIndex == nil {
+		return nil
+	}
+	var ids []string
+	query := fmt.Sprintf("SELECT id FROM %s WHERE NOT deleted AND COALESCE(head_commit_id, '') <> '' ORDER BY is_default DESC, created_at, id", m.tables.Branches)
+	if err := m.db.WithContext(ctx).Raw(query).Scan(&ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := m.rebuildHeadFiles(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *gitManager) ensureDefaultHeadFiles(ctx context.Context, repositoryID string) {
+	if m.headIndex == nil {
+		return
+	}
+	defaultBranch, err := m.defaultBranch(ctx, repositoryID)
+	if err != nil || defaultBranch.HeadCommitID == "" {
+		return
+	}
+	_, fresh, err := m.freshHeadFilesOf(ctx, defaultBranch.ID)
+	if err != nil || fresh {
+		return
+	}
+	row, found, err := m.headBranchOf(ctx, defaultBranch.ID)
+	if err != nil || (found && row.NoRoom == 1) {
+		return
+	}
+	if err := m.rebuildHeadFiles(ctx, defaultBranch.ID); err != nil {
+		log.Printf("[head-file] branch %s: list of its files not rebuilt: %v", defaultBranch.ID, err)
+	}
 }
