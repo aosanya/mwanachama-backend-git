@@ -249,3 +249,32 @@ func TestConvertRepositoryFile_ABlobWhoseBytesWereNeverStoredStaysAStubAndIsRead
 		t.Errorf("ReadFile of the stub = %+v, %v, want %q from the clone", read, err, content)
 	}
 }
+
+func TestConvertRepositoryFile_AnEmptyFileIsNeitherAHashFailureNorAStubAndClonesAsEmpty(t *testing.T) {
+	transportRequireGit(t)
+	f := buildOldRepositoryFile(t)
+	m, db := openOldFileManager(t, f.path)
+	main, err := m.defaultBranch(context.Background(), f.repo.ID)
+	if err != nil {
+		t.Fatalf("default branch: %v", err)
+	}
+	empty := oldFileWriter{t: t, m: m, db: db, repo: f.repo}.write(main.ID, "keep/.gitkeep", "")
+	closeOldFileManager(t, db)
+
+	plan, err := InspectRepositoryFile(context.Background(), f.path, engineeringSpec(t))
+	if err != nil || len(plan.HashFailures) != 0 || plan.Stubs != 0 {
+		t.Errorf("plan = %+v, %v, want no hash failure and no stub", plan, err)
+	}
+	if _, err := convertOldFile(t, f); err != nil {
+		t.Fatalf("ConvertRepositoryFile: %v", err)
+	}
+	rf := openConvertedFolder(t, f, requireFolderEntry(t, f))
+	clone := bareCloneOf(t, serveConvertedFolder(t, rf))
+	if got := transportGit(t, clone, "rev-parse", "refs/heads/main"); got != empty.SHA {
+		t.Errorf("main = %s in the clone, want %s", got, empty.SHA)
+	}
+	if got := transportGit(t, clone, "cat-file", "-s", "refs/heads/main:keep/.gitkeep"); got != "0" {
+		t.Errorf("size of keep/.gitkeep = %s, want 0", got)
+	}
+	transportGit(t, clone, "fsck", "--full", "--strict")
+}

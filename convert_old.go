@@ -24,6 +24,8 @@ type oldFile struct {
 	repo    *gogit.Repository
 }
 
+var emptyBlobSHA = gogitplumbing.ComputeHash(gogitplumbing.BlobObject, nil).String()
+
 type oldFileBytes struct {
 	db        *gorm.DB
 	table     string
@@ -173,7 +175,7 @@ func (b *oldFileBytes) stubSize(sha string) (int64, bool) {
 		}
 		size = max(size, meta.Size)
 	}
-	return size, size > 0
+	return size, sha != emptyBlobSHA
 }
 
 type oldFileStorage struct {
@@ -242,6 +244,9 @@ func (f *oldFile) survey(ctx context.Context) (oldFileSurvey, error) {
 		return out, err
 	}
 	for _, sha := range blobs {
+		if sha == emptyBlobSHA {
+			continue
+		}
 		if _, stub := f.storage.bytes.stubSize(sha); stub {
 			out.stubs = append(out.stubs, sha)
 		} else {
