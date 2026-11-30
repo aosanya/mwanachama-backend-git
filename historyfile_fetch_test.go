@@ -29,7 +29,16 @@ func historyFetchFixture(t *testing.T, featureMessage string, prepare ...func(*R
 	transportGit(t, src.WorkingCopy, "checkout", "-b", "large", "main")
 	transportCommitLongMessage(t, src.WorkingCopy, "large.txt", "large\n", featureMessage)
 	transportGit(t, src.WorkingCopy, "push", "origin", "large")
+	f := importedHistoryFixture(t, src, prepare...)
+	large, err := f.rf.GetBranchByName(context.Background(), f.repoID, "large")
+	if err != nil {
+		t.Fatalf("GetBranchByName large: %v", err)
+	}
+	return f, FetchBranchRequest{RepoID: f.repoID, BranchID: large.ID}
+}
 
+func importedHistoryFixture(t *testing.T, src transportSource, prepare ...func(*RepoFile, *gitManager)) *historyFixture {
+	t.Helper()
 	rf, m := newEmptyTransportFile(t)
 	for _, p := range prepare {
 		p(rf, m)
@@ -47,10 +56,6 @@ func historyFetchFixture(t *testing.T, featureMessage string, prepare ...func(*R
 		t.Fatalf("GetRepositoryByName: %v", err)
 	}
 	main := branchSettled(t, m, repo.ID, "main")
-	large, err := rf.GetBranchByName(ctx, repo.ID, "large")
-	if err != nil {
-		t.Fatalf("GetBranchByName large: %v", err)
-	}
 	f := &historyFixture{rf: rf, path: rf.Path(), repoID: repo.ID, main: main, tables: m.tables}
 	head, err := rf.Log(ctx, main.ID, LogFilter{})
 	if err != nil || len(head) == 0 {
@@ -64,7 +69,7 @@ func historyFetchFixture(t *testing.T, featureMessage string, prepare ...func(*R
 		writeFeatureFiles(t, rf, main.ID, []featureFile{{Path: "n.txt", Content: string(rune('a'+i%26)) + "\n"}})
 	}
 	f.commits = append(f.commits, commit)
-	return f, FetchBranchRequest{RepoID: repo.ID, BranchID: large.ID}
+	return f
 }
 
 func (f *historyFixture) capPagesAt(t *testing.T, spare int64) {
