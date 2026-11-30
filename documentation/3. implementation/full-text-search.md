@@ -10,8 +10,9 @@ Hub issue G144, phase 2b of the 40 MB split ([design](../2.%20design/repository-
 | `objectstore_search.go` | `ObjectStore.SearchText`: one ranked search over every objects file, merged in Go |
 | `objectstore_query.go` | `queryEachBatch`, the batching under `QueryAll`, which lets a statement be built for each batch |
 | `git_blobsearch_folder.go` | `RepositoryFolderSearcher`, the `BlobSearcher` for a repository folder |
-| `git_impl_blobsearch.go` | `SearchBlobs`, which sends a request with a branch to the branch search |
+| `git_impl_blobsearch.go` | `SearchBlobs`, which sends a request with a branch to the branch search, and one without a branch to the named repository when the searcher can search one |
 | `git_blobsearch_head.go` | The search of the files at a branch head, for both storage shapes (G152) |
+| `git_blobsearch_postgres.go` | `PostgresBlobSearcher`, the `BlobSearcher` for a shared database (ISS-289) |
 
 ## The index
 
@@ -54,13 +55,32 @@ Measured in the tests: a file filled with 1,000,000-byte text objects holds 30 o
 |------|--------------|
 | Files | `filesAtNamedBranchHead` finds the repository and the branch by name and reads the head's files with `allBlobsAtCommit`, which also reads history files. A branch that is not there answers `ErrBranchNotFound`, a repository that is not there `ErrRepoNotInitialised`. A branch with no commit gives an empty list. |
 | Repository folder | `searchFiles` ranks only the contents of those files: the FTS statement keeps the objects whose SHA is in the head's list (`textHitsAmongContentsFilter`). Paths come from the head's tree. The limit therefore counts files of the head. |
-| Any other searcher (shared database with Postgres, or one passed in) | `searchEveryRowAndKeep` asks for as many results as there are blob rows, keeps those whose content SHA and path are a file at the head, gives each the ID of the head's row, and cuts to the limit after repeats are removed. This also keeps out the files of other repositories. |
+| Shared database with `PostgresBlobSearcher` | `searchFiles` sends the head's files to the database and ranks only the blob rows that have the content SHA and path of one of them (ISS-289). Each result carries the ID of the head's row, and the limit counts files of the head. |
+| Any other searcher that is passed in | `searchEveryRowAndKeep` asks for as many results as there are blob rows, keeps those whose content SHA and path are a file at the head, gives each the ID of the head's row, and cuts to the limit after repeats are removed. This also keeps out the files of other repositories. |
 
 Two files with the same content are two results. The result's ID is the ID `ReadFile` gives for that path. It is empty for a head file that has no blob row at its path, as it is for `ReadFile`.
 
 ### A search without a branch
 
-It searches every stored version of every file, so a word that only an older version, a deleted file or another branch holds is still found. In a repository folder each path is listed once (G152). A result can then carry the ID and snippet of an older version, because the best ranked matching content stands for the path. A searcher that is passed in, such as the Postgres one, answers as before: one result for each matching blob row.
+It searches every stored version of every file, so a word that only an older version, a deleted file or another branch holds is still found. In a repository folder each path is listed once (G152). A result can then carry the ID and snippet of an older version, because the best ranked matching content stands for the path. On a shared database with `PostgresBlobSearcher` the search covers only the named repository, and each path is also listed once (see below). Any other searcher that is passed in is asked as it is: its answer is not filtered by repository or by path.
+
+### A shared database (ISS-289)
+
+Blob rows carry no repository, and one row, tree or commit can serve several repositories. `PostgresBlobSearcher` therefore follows the links, in one statement:
+
+| Step | Rows |
+|------|------|
+| Commits | Those that carry the repository's ID, the head of each of its branches and the commit of each of its tags, deleted branch and tag rows included, and every parent of these |
+| Trees | The tree of each of those commits, and every subtree |
+| Files | The blob rows linked to those trees that are not deleted and match the query |
+
+The branches and tags are needed because a commit row can carry no repository, or another repository's: an indexed push writes its commit rows without one, and never writes a second row for a commit that is already stored.
+
+Only these rows are ranked. Both searches then keep the best ranked row of each path, the newest when two rank the same, order the paths by score and then by path, apply the limit, and make a snippet for the rows that are left.
+
+`SearchBlobs` without a branch finds the repository by name. A name that is not there, or no name, answers `ErrRepoNotInitialised`, as a repository folder behind the routed manager does. A search that the database cannot run answers `ErrFileSearchFailed`.
+
+`PostgresBlobSearcher.Search`, called on its own, has no repository to go by. It still answers one result for each matching blob row of the whole database. `SearchBlobs` does not call it. A `BlobSearcher` that wraps `PostgresBlobSearcher` hides the two searches above, so it gets the answer of any other searcher.
 
 ### The path of a hit
 
@@ -74,8 +94,7 @@ The other objects store errors follow the same rule since G148: see [what a call
 
 ## Open points
 
-- **Postgres and the repository name.** `PostgresBlobSearcher` does not filter by repository, so a search without a branch on a shared database covers every repository's blob rows, and one path can come back once for each version and repository. Blob rows carry no repository, so this is not changed here.
-- **Cost of a branch search on a shared database.** Every matching row is ranked and given a snippet before the rows outside the head are dropped.
+- **Pushes into a shared Postgres database.** Indexing a push fails when it creates a tree row: the row's empty `entries` value is not valid JSON for Postgres. The push is accepted, but its branch and files do not reach the database, so no search finds them. `upsertBlobIdempotent` also saves a pushed blob row without `content`, so only the name of such a file would be searched. Neither is changed here.
 - **Older sealed files.** A sealed objects file written before G144 has no `object_fts`, and a search that attaches it fails. Phase 6 (G139) converts repositories and rewrites them. Each such repository needs that rewrite, or an index built once into a copy of the file.
 
 ## Tests
@@ -88,6 +107,10 @@ The other objects store errors follow the same rule since G148: see [what a call
 
 Each was first run against a stub and failed by assertion, not by a missing symbol.
 
+`search_repository_postgres_test.go` (ISS-289, `integration` tag) puts two repositories in one Postgres database. It pins that a search without a branch lists only the named repository's files, each path once, with the limit counting paths; that commits with no repository are found through branches and tags; that a name that is not there is refused; that a branch search ranks no more rows than the branch has matching files; and that a failed search names nothing of how the repository is stored.
+
 `search_head_test.go` (G152) pins both searches on a repository folder (tool writes, a push, rows moved to a history file) and on a shared database in SQLite; `search_head_postgres_test.go` runs the branch search with the Postgres searcher under the `integration` tag.
 
 Run: `go test -run 'TestObject(Text|Search)_|TestRepositoryFolderSearch_|TestSearchHead_' .`
+
+The Postgres tests need `POSTGRES_URL` set to a throwaway local database: `go test -tags=integration -run 'TestSearchRepository_|TestSearchHead_|TestPostgresBlobSearch' .`

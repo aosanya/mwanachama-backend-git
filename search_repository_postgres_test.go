@@ -135,14 +135,14 @@ func TestSearchRepository_PostgresFindsCommitsThatCarryNoRepositoryThroughItsBra
 	if err != nil {
 		t.Fatalf("GetBranchByName side: %v", err)
 	}
-	if _, err := f.m.CreateTag(ctx, CreateTagRequest{RepositoryID: side.RepositoryID, Name: "kept", CommitID: side.HeadCommitID}); err != nil {
-		t.Fatalf("CreateTag: %v", err)
-	}
 	f.forgetWhichRepositoryWroteTheCommits(t)
 	want := strings.Join(searchedEveryPath(), " ")
 
 	if got := sortedPaths(f.searched.search(t, "", searchHeadWord, 0)); got != want {
 		t.Errorf("search through the branches\n got %s\nwant %s", got, want)
+	}
+	if _, err := f.m.CreateTag(ctx, CreateTagRequest{RepositoryID: side.RepositoryID, Name: "kept", CommitID: side.HeadCommitID}); err != nil {
+		t.Fatalf("CreateTag: %v", err)
 	}
 	if err := f.m.db.Table(f.m.tables.Branches).Where("id = ?", side.ID).Delete(nil).Error; err != nil {
 		t.Fatalf("remove the side branch: %v", err)
