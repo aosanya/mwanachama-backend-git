@@ -66,6 +66,6 @@ var ErrRepositoryNotRegistered = errors.New("repository file has no catalog entr
 
 var ErrImportNeedsRepositoryFile = errors.New("importing a repository is not supported on per-repository files")
 
-var ErrRepositoryFull = errors.New("the repository is full: its database file has reached the 40 MB limit")
+var ErrRepositoryFull = errors.New("this repository cannot take new changes right now")
 
 var ErrRepositoryMustBeConverted = errors.New("this repository is still one database file and must be converted to a repository folder before it can store or read file bytes")

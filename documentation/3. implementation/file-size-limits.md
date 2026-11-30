@@ -6,7 +6,7 @@ Phase 1 of the 40 MB split (hub issue G133, strategy in [Splitting a repository 
 
 `repoFileDSN` in `repofile_cap.go` adds `_pragma=max_page_count(9765)` to the DSN `OpenRepoFile` opens, so every connection the pool makes carries it. 9765 pages of 4096 bytes is 39,997,440 bytes, the largest whole number of pages under 40,000,000. SQLite itself refuses the write that would pass it with "database or disk is full".
 
-`plainWriteError` turns that into `ErrRepositoryFull` ("the repository is full: its database file has reached the 40 MB limit", 507 on the route table). It is applied in `WriteFile` and file delete (`commitPathChange`), in `MergeBranch`, and in `pushFailureMessage`, which is what the git client reads after a push that could not be recorded. A write that fails this way rolls back: the branch stays where it was.
+`plainWriteError` turns that into `ErrRepositoryFull` ("this repository cannot take new changes right now", 507 on the route table). The text names no file, database, size or limit (D-35); `errors_plain_test.go` drives it through the write route and the push answer and checks the words. It is applied in `WriteFile` and file delete (`commitPathChange`), in `MergeBranch`, and in `pushFailureMessage`, which is what the git client reads after a push that could not be recorded. A write that fails this way rolls back: the branch stays where it was.
 
 The pragma is not set on the connection `vacuumInto` opens for the nightly backup, and nobody should add it there: that connection only reads the source, and a source file already over the cap (an old repository) must still be copyable.
 
