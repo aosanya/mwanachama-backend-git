@@ -99,7 +99,6 @@ Named constants in `repofile_cap.go`, next to `repoFileMaxBytes`:
 | `repoDatabaseMoveAtBytes` | 30,000,000 | A write that leaves `repo.db` at or above this runs a move. |
 | `repoDatabaseMoveDownToBytes` | 20,000,000 | A move goes on until `repo.db` is at or under this. |
 | `historyFileMaxBytes` | `repoFileMaxBytes` (40,000,000) | The cap of one history file, through `max_page_count` as for every file. |
-| `historyFilesMaxAttached` | 10 | SQLite's attach limit, the same as `objectsFileMaxAttached`. |
 | `historyProtectedDepth` | 50 | The starting depth of section 3. |
 
 `repo.db`'s size is `page_count` times `page_size`. It is read after each locked write, which costs microseconds. Free pages need not be subtracted, because every move ends with `VACUUM`.
@@ -140,7 +139,7 @@ A history file `history-NNNN.db` holds the five tables with the same physical na
 | 6 | `VACUUM` `repo.db`, then set `vacuum_due = 0`. | `VACUUM` is one transaction and rolls back whole. `vacuum_due` is still 1, so the next open vacuums. |
 | 7 | Read the new size. If it is still above the lower mark and rows can move, run steps 1 to 6 once more, three rounds at most. Write the log line (section 9). | Rounds already done stay done. |
 
-The history file is written and committed before any row leaves `repo.db`. For a moment a row is in both files. The read views (section 6) return it once, so readers never see a duplicate or a gap.
+The history file is written and committed before any row leaves `repo.db`. For a moment a row is in both files. The reads (section 6) return it once, so readers never see a duplicate or a gap.
 
 **A half-done move is found** by `pending = 1` or `vacuum_due = 1` on any `history_segment` row. `OpenRepoFile` checks this on every repository folder before it serves anything, and every move checks it at step 0. Finishing means: open that history file read-write (rolling back a hot journal), delete from `repo.db` every row of the five tables whose key that file holds (a primary key probe per row), clear `pending`, then `VACUUM`. Step 5 deletes only the chosen keys. Recovery deletes every key the file holds, because the chosen set died with the crash. Both are right, because a row in a history file is never needed in `repo.db`.
 
@@ -160,44 +159,37 @@ A whole move at 30 MB is about 0.6 s plus choosing the rows. One write in about 
 
 ## 6. How reads find moved rows
 
-Look in `repo.db` first, then in the history files, through SQL views on the connection the manager already uses.
+Look in `repo.db` first, then in the history files, newest first. There is no view and no `ATTACH` on the connection the manager reads through. Each history file has its own read-only connection (`historyFiles.readers` in `historyfile.go`), opened on first use and kept. The list of files comes from `history_segment` and is asked only after a lookup missed in `repo.db`, so a read that `repo.db` can answer costs nothing more than before.
 
-`OpenRepoFile` sets `SetMaxOpenConns(1)`, so the manager has one connection to `repo.db`, and an `ATTACH` on it lasts across calls. On open, and whenever the history files change:
+Because every file is read on its own connection, SQLite's limit of 10 attached files does not apply, and neither does any limit of ours (Q-63): twelve history files are read the same way as one. Nothing is ever read from a file twice for one key, because a key found in `repo.db` or in a newer file is not asked of an older one.
 
-1. Attach every history file read-only (`mode=ro`) as `h1` to `h10`.
-2. For each of the five tables, create a TEMP view (a TEMP view may name attached files):
+`historyfile_read.go` holds the one place that knows this:
 
-```sql
-CREATE TEMP VIEW history_read_<table> AS
-  SELECT * FROM main.<table>
-  UNION ALL
-  SELECT * FROM h1.<table> x
-    WHERE NOT EXISTS (SELECT 1 FROM main.<table> m WHERE m.<key> = x.<key>)
-  UNION ALL
-  ...
-```
+| Helper | What it does |
+|--------|--------------|
+| `lookupRows` | Rows of one table for a list of keys, in chunks of 500: `repo.db` first, then, for the keys still missing, each history file from the newest. A row in both files (the moment between the copy and the delete) is returned once, from `repo.db`. |
+| `commitsByID`, `commitByID`, `commitsBySHA`, `commitBySHA`, `liveCommitsByID` | Commit rows. The `ByID` and `BySHA` single-row forms answer `gorm.ErrRecordNotFound` as `First` did. |
+| `treesByID`, `treesBySHA`, `liveTreesByID`, `treeIDsAndSHAs` | Tree rows. |
+| `parentLinksOf`, `commitParentIDs` | `commit_parent` rows in `parent_index` order. A commit with no parent asks the history files once. |
+| `blobLinksOf`, `subtreeLinksOf`, `subtreeIDsOf` | `tree_blob` and `tree_subtree` rows by tree. |
+| `commitChainIDs` | Ancestors, newest first. With no history file it is the recursive query of `CommitChainIDs`. With history files it walks one level at a time in Go: each level's parents are read through `parentLinksOf`, so a walk crosses from `repo.db` to any history file and back. |
+| `blobsAtCommit` | Files at a commit through links, for repositories whose trees are still linked. Same split: the recursive query, or a walk by level through the link helpers. |
+| `commitIDsOfRepository`, `resolveNodeType`, `neighborhoodEdges` | The graph's reads: commit ids of the repository, which table an id is in, and the edges of the five moved tables from every history file. |
 
-3. The table set gets read names next to the write names. A repository folder always reads through the views, with no history file a view has only its first arm. Writes keep the table names.
+Reads that use them (listed from the code after G142):
 
-Every read of the five tables uses the read names: about 40 calls in 17 files (`git_impl_fileops.go`, `git_impl_push.go`, `git_impl_rebase.go`, `git_impl_merge_commit.go`, `git_impl_fetchbranch.go`, `git_impl_graph.go`, `git_impl_graph_scope.go`, `git_impl_tag.go`, `git_impl_branch.go`, `git_impl_push_tag.go`, the `git_smarthttp_file_*.go` files, `treerows.go`, `treereads.go`, `commitrows.go`, `folderwrites.go`) and the query helpers of `queries.go` (`CommitChainIDs`, `CommitParentIDs`, `BlobsAtCommit`, `TreeBlobIDs`, `TreeSubtreeIDs`, `ResolveNodeType`, `NeighborhoodEdges`). The build lists them again after G142 is in Review.
+| Read | Where | How it finds moved rows |
+|------|-------|-------------------------|
+| Log, with or without a path | `walkCommitChain`, `commitLinksOf`, `commitFieldChecker` in `git_impl_fileops.go`, `commitrows.go` | `commitChainIDs`, then commits, parent links and tree SHAs through the helpers. |
+| Diff, ReadFile or ListDirectory at an old commit | `resolveRef`, `rootTreeOf`, `loadTree`, `findBlobAtCommit` | Commit by id or SHA and tree by id or SHA through the helpers. |
+| Clone and fetch | `storedCommitBytes`, `storedTreeBytes`, `commitObjectStored`, `git_smarthttp_file_snapshot.go` | Commit rows by SHA, tree rows by SHA and parent links through the helpers. |
+| Graph neighbourhood, graph query | `nodesAtBranchHead`, `traverseNeighborhood`, `resolveEntityID`, `hydrateNodes` | `commitIDsOfRepository`, `neighborhoodEdges`, `resolveNodeType` and the live-row helpers. |
+| Rebase, merge, merge base, tags | `ownCommits`, the rebase and merge commit writers, `mergeBase`, `CreateTag`, the push tag paths | Commit rows and chains through the helpers. |
+| Push and fetch deciding what is new | `commitRowExists`, `linkCommitParents`, `storePushedObjects`, `IndexPushedBranch` | Commit by SHA through the helpers, so a moved commit is never stored a second time. |
 
-| Read | What it reads | How it finds moved rows |
-|------|---------------|-------------------------|
-| Log, with or without a path | `CommitChainIDs`, commit rows by id, then trees per commit for a path | The recursive query runs over the `commit_parent` view. Commits and trees by id through the views. |
-| Diff, ReadFile or ListDirectory at an old commit | `resolveRef`, `rootTreeOf`, `loadTree` | Commit by id or SHA, tree by id or SHA, through the views. |
-| Clone and fetch | `storedCommitBytes`, `storedTreeBytes`, `commitLinksOf` | Commit and parent rows, tree rows by SHA, through the views. |
-| Graph neighbourhood, graph query, keyword search | `nodesAtBranchHead`, `NeighborhoodEdges`, `hydrateNodes`, `ResolveNodeType` | Head-scoped already. Commit ids of the repository and edges come through the views. |
-| Rebase, merge, merge base | commit chains, commit rows, trees | Through the views. |
-| Push and fetch deciding what is new | commit by SHA, tree by SHA and path | Through the views, so a moved commit or tree is never stored a second time. |
+Writes keep the table names and write to `repo.db` only. A tree whose rows moved is found by `storeTree` through the helpers, so a write that needs it again does not store a second row.
 
-Measured with sqlite3 3.43:
-
-- A lookup by key through a view uses each arm's primary key index (`SEARCH ... USING INDEX`), a few microseconds per attached file.
-- An ancestry walk of 100,000 commits, 80,000 of them in an attached file, took 153 ms through the view against 17 ms with all of them in one file. SQLite reads the view once per statement and builds an automatic index on it.
-
-**Another handle on the same folder.** A second `RepoFile` on the same `repo.db` has its own connection and its own attachments. A callback registered on the handle's gorm query, row and raw chains reads `PRAGMA data_version` before each statement, which costs nothing when no other connection has committed. When it changed, it compares a move counter in `history_segment` with the one it attached for, and re-attaches and rebuilds the views when they differ. The attached set is noted in a TEMP table, so a connection that `database/sql` reopened is noticed too. A transaction cannot `ATTACH`, so a statement inside a transaction that finds the history files changed answers `ErrRepositoryBusy`. The person is told to try again (the 409 of G148). That needs a move by another handle between that transaction's start and its first read.
-
-**More than 10 history files** cannot be attached to one connection. That is 400 MB of moved rows (section 4). G141 does not read past it: a move that would need an 11th history file does not run, and the operator is told at error level when the 9th file is sealed. See open point 1.
+**Another handle on the same folder** needs no callback. A second `RepoFile` asks `history_segment` on its own connection when a lookup misses, and opens the files it names. A file that is in `history_segment` and missing on disk is `ErrHistoryFileMissing`, answered as "the repository could not be read" (G148), and no read creates a file.
 
 ## 7. History files and the objects files
 
@@ -209,7 +201,7 @@ Measured with sqlite3 3.43:
 | Filled by | every `Put` | a move |
 | Cap | 40,000,000 bytes, `max_page_count` | the same |
 | Sealed | when the next object does not fit; opened `mode=ro`, never written again | when the next move does not fit; the same |
-| Read by | `Get` (Bloom filter, newest first) and `QueryAll` (own connection, 10 a batch) | the read views on the manager's connection |
+| Read by | `Get` (Bloom filter, newest first) and `QueryAll` (own connection, 10 a batch) | the helpers of `historyfile_read.go`, one read-only connection per file |
 
 Shared with the objects store:
 
@@ -227,7 +219,7 @@ New:
 
 Not reused:
 
-- The Bloom filter. The views find a key through each file's primary key, so a filter would save one index probe per file and cost a filter rewrite in `repo.db` on every move. It is kept for the case past 10 files, where it can choose which files to attach for a lookup by key.
+- The Bloom filter. A lookup finds a key through each file's primary key, so a filter would save one index probe per file and cost a filter rewrite in `repo.db` on every move.
 - The fit check (`objectFootprint`). The copy is one bulk `INSERT ... SELECT`, and SQLite's own `max_page_count` refusal decides that a file is full.
 - `QueryAll`. Its separate connection would mean rewriting the 40 reads away from the manager's connection.
 
@@ -277,7 +269,7 @@ The push's rejected-ref status (`pushFailureMessage`) uses the same text. The ca
 
 ## 10. Open points
 
-1. **Past 10 history files** (400 MB of moved rows, about 5,700 commits while Q-53 holds). G141 stops moving there and refuses at the cap. Reading further means attaching by Bloom filter for lookups by key and walking ancestry across batches in Go. Proposed: accept the limit in G141, since G143 removes 93% of the growth.
+1. **Past 10 history files.** Closed by the owner (Q-63): there is no limit. Moves never stop at 10 files. Reads open each history file on its own connection (section 6), so any number of files is read the same way.
 2. **Link rows could be deleted rather than moved.** Every tree whose links move has its entries, and the graph reads only heads. Deleting saves history space and the copy step for stage 1. The issue says move, so this page moves them. Proposed: keep the move unless the owner prefers deleting.
 3. **Blob rows stay.** About 500 bytes per tool write. After G143 they are about a tenth of the growth. Proposed: leave them to G143 or a later issue.
 4. **The move is synchronous** inside the write lock: one write in about 140 waits about 0.6 s more. Proposed: synchronous, because a move in the background needs its own lock and its own crash rules.
