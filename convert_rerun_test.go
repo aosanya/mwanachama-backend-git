@@ -389,3 +389,33 @@ func TestConvertRepositoryFile_ARunWhoseRegistrationFailsLeavesNoFolderAndTheNex
 	requireNoFolderRegistered(t, f)
 	requireRunFinishes(t, f)
 }
+
+type catalogThatHoldsTheMark struct {
+	RepositoryCatalog
+	folder string
+}
+
+func (c catalogThatHoldsTheMark) Register(ctx context.Context, entry RepositoryCatalogEntry) error {
+	if entry.FolderName != "" {
+		mark := filepath.Join(c.folder, entry.FolderName, unfinishedMarkName)
+		if err := errors.Join(os.Remove(mark), os.MkdirAll(filepath.Join(mark, "held"), 0o755)); err != nil {
+			return err
+		}
+	}
+	return c.RepositoryCatalog.Register(ctx, entry)
+}
+
+func TestConvertRepositoryFile_AFolderThatCannotBeMarkedFinishedIsNotLeftRegistered(t *testing.T) {
+	f := buildOldRepositoryFile(t)
+
+	_, err := ConvertRepositoryFile(context.Background(), f.path, f.folder, catalogThatHoldsTheMark{f.catalog, f.folder}, engineeringSpec(t))
+
+	if !errors.Is(err, ErrRepositoryCopyFailed) {
+		t.Fatalf("err = %v, want ErrRepositoryCopyFailed", err)
+	}
+	requireNoWordOfTheSplit(t, err, f)
+	entry, err := f.catalog.Lookup(context.Background(), f.repo.ID)
+	if err != nil || entry.FileName != filepath.Base(f.path) || entry.FolderName != "" {
+		t.Errorf("catalog entry = %+v, %v, want the old file's entry back", entry, err)
+	}
+}

@@ -72,7 +72,8 @@ func (c *converter) convert(ctx context.Context, oldPath, folder string, catalog
 	if err != nil {
 		return ConvertedRepository{}, err
 	}
-	previous, err := c.checkCatalog(ctx, catalog, repo, oldPath, folder)
+	name := convertedFolderName(oldPath, repo.ID)
+	previous, err := c.checkCatalog(ctx, catalog, repo.ID, name)
 	if err != nil {
 		return ConvertedRepository{}, err
 	}
@@ -87,9 +88,9 @@ func (c *converter) convert(ctx context.Context, oldPath, folder string, catalog
 	if len(failures) > 0 {
 		return ConvertedRepository{}, convertRefusal{failures[0].Err}
 	}
-	name := convertedFolderName(oldPath)
+	final := filepath.Join(folder, name)
 	working := filepath.Join(folder, incomingFolderPrefix+name+incomingFolderSuffix)
-	if err := os.RemoveAll(working); err != nil {
+	if err := clearUnfinished(final, working); err != nil {
 		return ConvertedRepository{}, err
 	}
 	if err := os.MkdirAll(working, 0o755); err != nil {
@@ -100,18 +101,24 @@ func (c *converter) convert(ctx context.Context, oldPath, folder string, catalog
 		_ = os.RemoveAll(working)
 		return ConvertedRepository{}, err
 	}
-	return c.publish(ctx, run, catalog, previous, working, filepath.Join(folder, name))
+	return c.publish(ctx, run, catalog, previous, working, final)
 }
 
-func (c *converter) checkCatalog(ctx context.Context, catalog RepositoryCatalog, repo models.Repository, oldPath, folder string) (*RepositoryCatalogEntry, error) {
+func clearUnfinished(final, working string) error {
+	if err := requireNothingOrAnUnfinishedFolder(final); err != nil {
+		return err
+	}
+	return discardFolder(final, working)
+}
+
+func (c *converter) checkCatalog(ctx context.Context, catalog RepositoryCatalog, repoID, name string) (*RepositoryCatalogEntry, error) {
 	listed, err := catalog.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	name := convertedFolderName(oldPath)
 	var previous *RepositoryCatalogEntry
 	for i, entry := range listed {
-		if entry.ID == repo.ID {
+		if entry.ID == repoID {
 			if entry.FolderName != "" {
 				return nil, convertRefusal{ErrRepositoryUpToDate}
 			}
@@ -125,10 +132,11 @@ func (c *converter) checkCatalog(ctx context.Context, catalog RepositoryCatalog,
 	return previous, nil
 }
 
-func convertedFolderName(oldPath string) string {
-	name := strings.TrimSuffix(filepath.Base(oldPath), repositoryFileSuffix)
-	if isPlainRepositoryFolderName(name) {
-		return name
+func convertedFolderName(oldPath, repoID string) string {
+	for _, name := range []string{strings.TrimSuffix(filepath.Base(oldPath), repositoryFileSuffix), repoID} {
+		if isPlainRepositoryFolderName(name) {
+			return name
+		}
 	}
 	return newID()
 }
@@ -183,51 +191,6 @@ func (r *convertRun) putBlobBytes() error {
 		}
 	}
 	return nil
-}
-
-func (c *converter) publish(ctx context.Context, run *convertRun, catalog RepositoryCatalog, previous *RepositoryCatalogEntry, working, final string) (ConvertedRepository, error) {
-	if err := os.RemoveAll(final); err != nil {
-		_ = os.RemoveAll(working)
-		return ConvertedRepository{}, err
-	}
-	if err := os.Rename(working, final); err != nil {
-		_ = os.RemoveAll(working)
-		return ConvertedRepository{}, err
-	}
-	size, err := repositoryFolderBytes(final)
-	if err != nil {
-		_ = os.RemoveAll(final)
-		return ConvertedRepository{}, err
-	}
-	entry := RepositoryCatalogEntry{ID: run.repo.ID, Name: run.repo.Name, FolderName: filepath.Base(final), SizeBytes: size}
-	if previous != nil {
-		entry.LastCommitAt = previous.LastCommitAt
-	}
-	if err := swapCatalogEntry(ctx, catalog, previous, entry); err != nil {
-		_ = os.RemoveAll(final)
-		return ConvertedRepository{}, err
-	}
-	files, err := convertedFiles(final)
-	if err != nil {
-		return ConvertedRepository{}, err
-	}
-	return ConvertedRepository{
-		ID: entry.ID, Name: entry.Name, FolderName: entry.FolderName, Files: files,
-		Blobs: len(run.survey.blobs), Stubs: len(run.survey.stubs),
-	}, nil
-}
-
-func swapCatalogEntry(ctx context.Context, catalog RepositoryCatalog, previous *RepositoryCatalogEntry, entry RepositoryCatalogEntry) error {
-	if previous != nil {
-		if err := catalog.Remove(ctx, previous.ID); err != nil && !errors.Is(err, ErrRepositoryNotCatalogued) {
-			return err
-		}
-	}
-	err := catalog.Register(ctx, entry)
-	if err != nil && previous != nil {
-		return errors.Join(err, catalog.Register(ctx, *previous))
-	}
-	return err
 }
 
 func convertedFiles(folder string) ([]ConvertedFile, error) {

@@ -120,7 +120,7 @@ func convert(ctx context.Context, opts options, s *spec.Spec, stdout io.Writer) 
 	}
 	converted, err := git.ConvertRepositoryFile(ctx, opts.oldFile, opts.agency, catalog, s)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s into %s: %w", opts.oldFile, opts.agency, err)
 	}
 	registered, err := catalog.Lookup(ctx, converted.ID)
 	if err != nil {
