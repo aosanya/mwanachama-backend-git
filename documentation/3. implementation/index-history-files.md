@@ -1,6 +1,6 @@
 # Index history files: old index rows move out of `repo.db`
 
-Hub issue G141, phase 8 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). This page is the design of todo TD-7001, brought in line with the build of todos TD-7267 to TD-7269 (files `historyfile.go`, `historyfile_move.go`, `historyfile_read.go`). Where the build differs from the first design, this page says what was built.
+Hub issue G141, phase 8 of the 40 MB split ([design](../2.%20design/repository-file-split.md)). This page is the design of todo TD-7001, brought in line with the build of todos TD-7267 to TD-7269 (files `historyfile.go`, `historyfile_move.go`, `historyfile_read.go`) and of hub issue G149 (todos TD-7298 and TD-7299). Where the build differs from the first design, this page says what was built.
 
 What the owner decided:
 
@@ -74,7 +74,7 @@ A row is old when no commit within the protected depth of a live ref reaches it.
 - Protected trees: every tree reached by walking entries from the root tree of a protected commit.
 - Protected links: the links of a protected tree.
 
-The depth starts at 50. If moving every unprotected row would still leave `repo.db` above the lower mark, the depth halves (25, 12, 6, 3, 1, 0) and the rows are chosen again in the same move. At 0, only the ref heads and their trees are protected. No move runs while an import or fetch job is running.
+The depth starts at 50. If moving every unprotected row would still leave `repo.db` above the lower mark, the depth halves (25, 12, 6, 3, 1, 0) and the rows are chosen again in the same move. At 0, only the ref heads and their trees are protected. A move may run while an import or fetch job is under way (section 5, "Import and fetch jobs").
 
 Why depth from the refs, and not time:
 
@@ -100,8 +100,9 @@ Named constants in `repofile_cap.go`, next to `repoFileMaxBytes`:
 | `repoDatabaseMoveDownToBytes` | 20,000,000 | A move goes on until `repo.db` is at or under this. |
 | `historyFileMaxBytes` | `repoFileMaxBytes` (40,000,000) | The cap of one history file, through `max_page_count` as for every file. |
 | `historyProtectedDepth` | 50 | The starting depth of section 3. |
+| `historyMoveAgainAfterBytes` | 2,000,000 | After a move that left `repo.db` at or above the move mark, the size has to grow by this before the mark starts another one. |
 
-`repo.db`'s size is `page_count` times `page_size`. It is read before and after each tool write, merge, rebase and push, which costs microseconds. Free pages need not be subtracted, because every move ends with `VACUUM`.
+`repo.db`'s size is `page_count` times `page_size`. It is read before and after each tool write, merge, rebase, push and fetch, which costs microseconds. Free pages need not be subtracted, because every move ends with `VACUUM`.
 
 Why these numbers:
 
@@ -112,7 +113,38 @@ Why these numbers:
 
 ## 5. The move, and what a crash leaves
 
-The move runs inside the write that crosses the threshold (Q-64), under `WithMergeLock`: before the write when `repo.db` is already at the mark, after it when the write took it there, and once more when SQLite refused the write as full, after which the write is tried again (section 9). It runs on one connection taken from the pool, so a caller that wants the database meanwhile waits for it. It is synchronous. Writes by tool, merge, rebase and push run it. Import and fetch jobs do not.
+The move runs inside the write that crosses the threshold (Q-64), under `WithMergeLock`: before the write when `repo.db` is already at the mark, after it when the write took it there, and once more when SQLite refused the write as full, after which the write is tried again (section 9). It runs on one connection taken from the pool, so a caller that wants the database meanwhile waits for it. It is synchronous. Writes by tool, merge, rebase and push run it, and so do import and fetch jobs.
+
+### A move that stays over the mark
+
+Rows the move cannot take can keep `repo.db` at or above the mark: protected rows, incomplete rows, blob rows and ref state. A move that finds little to take still costs the whole choosing step at every depth, 0.5 to 0.76 s against 5 to 105 ms for the write itself.
+
+| Rule | Where |
+|------|-------|
+| Every move that ends at or above the mark records the size it left. | `noteSizeAfterMove`, kept in memory on the open repository |
+| The mark starts the next move only when `repo.db` has grown by `historyMoveAgainAfterBytes` past that size. | `moveIsDue` |
+| A size under the mark clears the record, so the next crossing runs a move at once. | `moveIsDue` |
+| A write refused as full always runs a move, whatever was recorded. | `writeWithMove`, `retryAfterMove` |
+| Closing and opening the repository forgets the record, so one more move runs. | |
+
+Rows the move can take appear as writes add them, and the growth rule picks them up. Rows that become takeable without the file growing (a deleted branch or tag) wait for the next growth step or the next full refusal.
+
+### Import and fetch jobs
+
+A fetch writes all its rows in one transaction (`storeFetchedBranch`, `writeFetchedRows`): the path of the fresh clone, the commits and their parent links, the tip commit's trees, blob rows and links, the tip commit's tree, the branch head, the branch status and the job status. A failure in any of them rolls all back, the job and the branch are marked failed, and the branch can be fetched again.
+
+| Moment | What runs |
+|--------|-----------|
+| Before the transaction | A move, under the merge lock, when `repo.db` is at or above the mark. |
+| The transaction | Without the merge lock, as a push records its rows (`inWriteTransaction`). |
+| The transaction is refused as full | A move under the merge lock, then the transaction once more (`retryAfterMove`). |
+| After it | A move, under the merge lock, when `repo.db` is at or above the mark. |
+
+`retryAfterMove` also carries the other writes of a job: the fetch job row with the branch status, the job status changes, the failure record, the import job row, the repository row and each stub branch. They take the merge lock only when one of them is refused as full.
+
+The repository's database has one connection, so every other read and write on that repository, a job status poll included, waits while the fetch transaction runs. No move runs in the middle of it for the same reason.
+
+A commit that came by fetch has no repository id and no recorded bytes, so it is not complete (section 2) and never moves. A fetch whose commits do not fit in the room a move can free is refused.
 
 New table in `repo.db`, created like `object_segment`:
 
@@ -267,6 +299,18 @@ var ErrRepositoryFull = errors.New("this repository cannot take new changes righ
 
 The push's rejected-ref status (`pushFailureMessage`) uses the same text. The cause goes to the operator's log at error level through `hiddenStorageFailure`. The tests of G133 that expect the old text change with it.
 
+What an import or fetch job answers (job error, branch error, `FetchBranch`, `ImportRepo`, `CancelImport` and the import-failed event):
+
+| Cause | Text the caller reads | Where |
+|-------|-----------------------|-------|
+| A row refused as full after the move | the `ErrRepositoryFull` text | `plainStoreError` |
+| The database is locked | the `ErrRepositoryBusy` text | `plainStoreError` |
+| Any other failure to store rows | "the repository could not be read" | `plainStoreError` |
+| A clone step that failed on a local file or on a full disk | "the repository could not be read", after the step's name where the job had one | `plainCloneError` |
+| Any other clone failure (the source cannot be reached or refuses), a file over 32 MiB | the cause, as before | `plainCloneError` |
+
+If even the failure record cannot be written, the job keeps its last status and the operator's log says so with the job id.
+
 ## 10. Decided points and what stays open
 
 Decided by the owner on 2026-11-30:
@@ -281,8 +325,15 @@ Taken as proposed:
 5. **The catalog shows the folder total only.** The `repo.db` size goes in the log line, because a separate size on the catalog entry would change its JSON document, which refuses unknown fields.
 6. **Backup scripts in other repositories.** `projects/hub-steward-deployment` and `mwanachama-deployment` change in the same release as section 8 (TD-7271).
 
-Not covered by a test: the second try of a write after a full refusal (section 9). Making room before the write means no test reaches it.
+Tests of the moves around a refusal and of the jobs:
+
+| File | What it holds |
+|------|---------------|
+| `historyfile_retry_test.go` | A tool write and a push refused as full under the move mark are taken on the second try. |
+| `historyfile_fetch_test.go` | A fetch short of room or at the cap moves old rows and completes; the merge lock is not held over the walk; a refused row fails the whole fetch in plain words. |
+| `historyfile_import_test.go` | The same for an import and the fetch of its default branch. |
+| `historyfile_repeat_test.go` | A move that stayed over the mark is not run on every write, and runs again after enough growth, on a full refusal and at the next crossing. |
 
 ## Files the build touches
 
-`historyfile.go`, `historyfile_move.go`, `historyfile_read.go` (new); `repofile_cap.go` (constants); `repofile.go` (history handle, finish on open); `queries.go` (the edge shapes split so history files reuse them); the read sites of section 6; the write paths of tool writes, merge, rebase and push (the move); `errors.go` (`ErrRepositoryFull` text); `repofile_backup_folder.go`; `git.operations.json` (507 stays).
+`historyfile.go`, `historyfile_move.go`, `historyfile_read.go` (new); `repofile_cap.go` (constants); `repofile.go` (history handle, finish on open); `queries.go` (the edge shapes split so history files reuse them); the read sites of section 6; the write paths of tool writes, merge, rebase and push, and of import and fetch jobs (`git_impl_fetchbranch.go`, `git_impl_import.go`) (the move); `errors.go` (`ErrRepositoryFull` text); `repofile_backup_folder.go`; `git.operations.json` (507 stays).

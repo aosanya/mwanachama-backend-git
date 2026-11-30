@@ -1,35 +1,16 @@
-// git_impl_import.go implements [GitManager.ImportRepo], [GitManager.GetImportStatus],
-// and [GitManager.CancelImport].
-//
-// GIT-023c — Lazy Import v2 (Phase 1):
-//
-// ImportRepo begins an async background goroutine that:
-//  1. Creates an ImportJob row (status=pending) and returns immediately.
-//  2. Performs a bare shallow clone (Depth=1, Bare=true, NoTags) into a
-//     persistent directory under the deployment's clone root.  The directory
-//     is NOT cleaned up — FetchBranch reuses it for on-demand deepening.
-//  3. Iterates remote refs to discover branches.
-//  4. Writes one Repository row (carrying bare_clone_path) and one stub
-//     Branch row per ref (status="stub"; no commits, trees, or blobs).
-//  5. Transitions the job to completed.
-//
-// walkBranchCommits is retained for use by FetchBranch (GIT-023d).  It now
-// accepts a seenSHAs set so shared commit history across branches is processed
-// only once.
-//
-// A per-job cancel function is stored in an in-process map so that
-// CancelImport can interrupt a running goroutine.
 package mwanachamagit
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gorm.io/gorm"
@@ -114,12 +95,6 @@ func appendImportStep(jobID, msg string) {
 	}
 }
 
-// ImportRepo begins an async import of a public Git repository.
-// It returns immediately with an ImportJob whose ID can be used to poll
-// [GitManager.GetImportStatus].
-//
-// Returns [ErrRepoAlreadyExists] if a Repository row already exists.
-// Returns [ErrImportInProgress] if a pending or running import already exists.
 func (m *gitManager) ImportRepo(ctx context.Context, req ImportRepoRequest) (models.ImportJob, error) {
 	var repoCount int64
 	if err := m.db.WithContext(ctx).Table(m.tables.Repositories).
@@ -153,8 +128,10 @@ func (m *gitManager) ImportRepo(ctx context.Context, req ImportRepoRequest) (mod
 		UpdatedAt:     now,
 	}
 	ensureID(&jobRow)
-	if err := m.db.WithContext(ctx).Table(m.tables.ImportJobs).Create(&jobRow).Error; err != nil {
-		return models.ImportJob{}, fmt.Errorf("ImportRepo: create job row: %w", err)
+	if err := m.retryAfterMove(ctx, func() error {
+		return m.db.WithContext(ctx).Table(m.tables.ImportJobs).Create(&jobRow).Error
+	}); err != nil {
+		return models.ImportJob{}, plainStoreError(fmt.Errorf("ImportRepo: create job row: %w", err))
 	}
 	jobID := jobRow.ID
 	job := jobRow
@@ -191,9 +168,6 @@ func (m *gitManager) GetImportStatus(ctx context.Context, jobID string) (models.
 	return job, nil
 }
 
-// CancelImport cancels a pending or running import job.
-// Returns [ErrImportJobNotFound] if the job does not exist.
-// Returns [ErrImportJobNotCancellable] if the job is already in a terminal state.
 func (m *gitManager) CancelImport(ctx context.Context, jobID string) error {
 	job, err := m.GetImportStatus(ctx, jobID)
 	if err != nil {
@@ -212,20 +186,12 @@ func (m *gitManager) CancelImport(ctx context.Context, jobID string) error {
 		entry.cancel()
 	}
 
-	return m.updateImportJobStatus(context.Background(), jobID, importStatusCancelled, "")
+	if err := m.saveImportJobStatus(context.Background(), jobID, importStatusCancelled, ""); err != nil {
+		return plainStoreError(fmt.Errorf("CancelImport %s: %w", jobID, err))
+	}
+	return nil
 }
 
-// runImport is the background goroutine started by [ImportRepo].
-//
-// GIT-023c — Phase 1 (lazy import v2):
-//
-//  1. Bare shallow clone (Depth=1, Bare=true, NoTags) into a persistent directory.
-//  2. Iterate remote refs to discover branch names and tip SHAs.
-//  3. Create one Repository row (with bare_clone_path) and one stub Branch
-//     row per discovered branch ref (status="stub").
-//  4. Automatically trigger [GitManager.FetchBranch] for the default branch
-//     so it is fully populated (commits, trees, blobs) without user interaction.
-//  5. Transition job to completed.
 func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepoRequest, defaultBranch string) {
 	defer func() {
 		importJobsMu.Lock()
@@ -236,13 +202,16 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 	runStart := time.Now()
 	appendImportStep(jobID, "Starting import…")
 
-	if err := m.updateImportJobStatus(ctx, jobID, importStatusRunning, ""); err != nil {
+	if err := m.saveImportJobStatus(ctx, jobID, importStatusRunning, ""); err != nil {
+		if ctx.Err() == nil {
+			m.failImportJob(ctx, jobID, plainStoreError(fmt.Errorf("import job %s: mark running: %w", jobID, err)).Error())
+		}
 		return
 	}
 
 	cloneDir, err := cloneRootDir(jobID)
 	if err != nil {
-		m.failImportJob(ctx, jobID, fmt.Sprintf("allocate clone dir: %v", err))
+		m.failImportJob(ctx, jobID, fmt.Sprintf("allocate clone dir: %v", plainCloneError(err)))
 		return
 	}
 
@@ -255,19 +224,19 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 		SingleBranch: false,
 		Tags:         gogit.NoTags,
 	}
-	repo, err := gogit.PlainCloneContext(ctx, cloneDir, true /* isBare */, cloneOpts)
+	repo, err := gogit.PlainCloneContext(ctx, cloneDir, true, cloneOpts)
 	if err != nil {
 		if ctx.Err() != nil {
-			_ = m.updateImportJobStatus(context.Background(), jobID, importStatusCancelled, "")
+			m.closeImportJob(jobID, importStatusCancelled, "")
 			m.publish(context.Background(), TopicRepoImportCancelled, RepoImportCancelledPayload{JobID: jobID})
 			return
 		}
-		m.failImportJob(ctx, jobID, fmt.Sprintf("bare shallow clone %s: %v", req.SourceURL, err))
+		m.failImportJob(ctx, jobID, fmt.Sprintf("bare shallow clone %s: %v", req.SourceURL, plainCloneError(err)))
 		return
 	}
 	log.Printf("[import] job=%s: bare shallow clone done in %s", jobID, time.Since(t0))
 	if err := m.refuseOversizedDefaultBranch(repo, defaultBranch); err != nil {
-		m.failImportJob(ctx, jobID, err.Error())
+		m.failImportJob(ctx, jobID, plainCloneError(err).Error())
 		return
 	}
 	appendImportStep(jobID, "Clone complete. Discovering branches…")
@@ -283,8 +252,10 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 	}
 	repoRow.BareClonePath = cloneDir
 	ensureID(&repoRow)
-	if err := m.db.WithContext(ctx).Table(m.tables.Repositories).Create(&repoRow).Error; err != nil {
-		m.failImportJob(ctx, jobID, fmt.Sprintf("create Repository row: %v", err))
+	if err := m.retryAfterMove(ctx, func() error {
+		return m.db.WithContext(ctx).Table(m.tables.Repositories).Create(&repoRow).Error
+	}); err != nil {
+		m.failImportJob(ctx, jobID, plainStoreError(fmt.Errorf("import job %s: create Repository row: %w", jobID, err)).Error())
 		return
 	}
 	repoID := repoRow.ID
@@ -292,7 +263,7 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 
 	refs, err := repo.References()
 	if err != nil {
-		m.failImportJob(ctx, jobID, fmt.Sprintf("list refs: %v", err))
+		m.failImportJob(ctx, jobID, fmt.Sprintf("list refs: %v", plainCloneError(err)))
 		return
 	}
 
@@ -303,17 +274,12 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 			return ctx.Err()
 		}
 
-		// Resolve a human-readable branch name from this ref.
-		//
-		// A bare go-git clone stores remote branches as refs/remotes/origin/<name>
-		// (IsBranch() == false, IsRemote() == true) rather than under refs/heads/.
-		// We accept both forms and normalise to a plain branch name in both cases.
 		var branchName string
 		switch {
 		case ref.Name().IsBranch():
 			branchName = ref.Name().Short()
 		case ref.Name().IsRemote():
-			short := ref.Name().Short() // e.g. "origin/main"
+			short := ref.Name().Short()
 			const prefix = "origin/"
 			if !strings.HasPrefix(short, prefix) {
 				return nil
@@ -333,19 +299,20 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 
 		branchCount++
 		appendImportStep(jobID, fmt.Sprintf("Creating stub branch: %s", branchName))
-		return m.upsertStubBranchNamed(ctx, branchName, ref.Hash().String(), repoID, req.SourceURL, now)
+		return m.retryAfterMove(ctx, func() error {
+			return m.upsertStubBranchNamed(ctx, branchName, ref.Hash().String(), repoID, req.SourceURL, now)
+		})
 	}); err != nil {
 		if ctx.Err() != nil {
-			_ = m.updateImportJobStatus(context.Background(), jobID, importStatusCancelled, "")
+			m.closeImportJob(jobID, importStatusCancelled, "")
 			m.publish(context.Background(), TopicRepoImportCancelled, RepoImportCancelledPayload{JobID: jobID})
 			return
 		}
-		m.failImportJob(ctx, jobID, fmt.Sprintf("walk refs: %v", err))
+		m.failImportJob(ctx, jobID, plainStoreError(fmt.Errorf("import job %s: walk refs: %w", jobID, err)).Error())
 		return
 	}
 	appendImportStep(jobID, fmt.Sprintf("%d branch stub(s) discovered.", branchCount))
 
-	// Automatically fetch the default branch so it is immediately usable.
 	appendImportStep(jobID, fmt.Sprintf("Auto-fetching default branch %q…", defaultBranch))
 	var defaultBranchRow models.Branch
 	err = m.db.WithContext(ctx).Table(m.tables.Branches).
@@ -362,9 +329,7 @@ func (m *gitManager) runImport(ctx context.Context, jobID string, req ImportRepo
 	}
 
 	m.publish(ctx, TopicRepoImported, RepoImportedPayload{JobID: jobID})
-	if err := m.updateImportJobStatus(context.Background(), jobID, importStatusCompleted, ""); err != nil {
-		log.Printf("[import] job=%s: WARNING failed to mark import completed: %v", jobID, err)
-	}
+	m.closeImportJob(jobID, importStatusCompleted, "")
 	log.Printf("[import] job=%s: import phase done (stub+auto-fetch triggered) — total elapsed %s", jobID, time.Since(runStart))
 }
 
@@ -417,9 +382,27 @@ func (m *gitManager) updateImportJobStatus(ctx context.Context, jobID, status, e
 	}).Error
 }
 
-// failImportJob transitions the job to failed, logs, and publishes the failure event.
+func (m *gitManager) saveImportJobStatus(ctx context.Context, jobID, status, errMsg string) error {
+	return m.retryAfterMove(ctx, func() error { return m.updateImportJobStatus(ctx, jobID, status, errMsg) })
+}
+
+func (m *gitManager) closeImportJob(jobID, status, errMsg string) {
+	if err := m.saveImportJobStatus(context.Background(), jobID, status, errMsg); err != nil {
+		log.Printf("[import] job=%s: WARNING failed to mark import %s: %v", jobID, status, err)
+	}
+}
+
+func plainCloneError(cause error) error {
+	var pathError *fs.PathError
+	var linkError *os.LinkError
+	if errors.As(cause, &pathError) || errors.As(cause, &linkError) || errors.Is(cause, syscall.ENOSPC) {
+		return repositoryUnreadable(cause)
+	}
+	return cause
+}
+
 func (m *gitManager) failImportJob(ctx context.Context, jobID, errMsg string) {
 	log.Printf("[import] job=%s: FAILED — %s", jobID, errMsg)
-	_ = m.updateImportJobStatus(context.Background(), jobID, importStatusFailed, errMsg)
+	m.closeImportJob(jobID, importStatusFailed, errMsg)
 	m.publish(ctx, TopicRepoImportFailed, RepoImportFailedPayload{JobID: jobID, ErrorMessage: errMsg})
 }

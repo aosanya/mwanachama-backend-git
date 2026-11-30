@@ -37,11 +37,7 @@ func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd
 	record := func() error {
 		return m.recordFilePushRows(ctx, snap, cmd, facts, &indexed, &branchID)
 	}
-	err = record()
-	if m.history != nil && databaseIsFull(err) && m.moveUnderLock(ctx) == nil {
-		err = record()
-	}
-	if err != nil {
+	if err := m.retryAfterMove(ctx, record); err != nil {
 		return err
 	}
 	m.recordCommitInCatalog(ctx, repoRow.ID, indexed.head)
@@ -53,11 +49,7 @@ func (m *gitManager) recordFilePush(ctx context.Context, snap *fileSnapshot, cmd
 func (m *gitManager) recordFilePushRows(ctx context.Context, snap *fileSnapshot, cmd *packp.Command, facts pushedBlobFacts, indexed *indexedPush, branchID *string) error {
 	repoRow := snap.repo
 	branchRef, oldSHA, newSHA := cmd.Name.String(), cmd.Old.String(), cmd.New.String()
-	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := takeWriteLock(tx, m.tables.Branches); err != nil {
-			return err
-		}
-		scoped := m.withDB(tx)
+	return m.inWriteTransaction(ctx, func(scoped *gitManager) error {
 		repo, err := gogit.Open(snap.storage.readingThrough(ctx, scoped), nil)
 		if err != nil {
 			return err
@@ -82,6 +74,15 @@ func (m *gitManager) storeFilePushBytes(ctx context.Context, snap *fileSnapshot,
 		return nil, err
 	}
 	return m.storePushedBlobBytes(ctx, repo, tip)
+}
+
+func (m *gitManager) inWriteTransaction(ctx context.Context, write func(scoped *gitManager) error) error {
+	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := takeWriteLock(tx, m.tables.Branches); err != nil {
+			return err
+		}
+		return write(m.withDB(tx))
+	})
 }
 
 func takeWriteLock(tx *gorm.DB, table string) error {

@@ -1,12 +1,3 @@
-// git_impl_fetchbranch.go implements the lazy import v2 on-demand branch fetch
-// methods on [gitManager] (GIT-023d):
-//
-//   - [GitManager.FetchBranch] — creates a FetchBranchJob row, transitions
-//     the Branch status to "fetching", and launches a background goroutine that
-//     deepens (or re-clones) the bare repository, walks the full commit history
-//     and the tip-commit tree (blob metadata only), then transitions the
-//     branch to "fetched" or "fetch_failed".
-//   - [GitManager.GetFetchBranchStatus] — returns the current state of a fetch job.
 package mwanachamagit
 
 import (
@@ -62,51 +53,46 @@ func (m *gitManager) FetchBranch(ctx context.Context, req FetchBranchRequest) (m
 		return models.FetchBranchJob{}, ErrBranchAlreadyFetched
 	}
 
-	now := models.NowRFC3339()
-
-	// Short-circuit for locally-complete branches. If the branch already has
-	// a HEAD commit, its commits/trees/blobs were populated by push-indexing
-	// (or a prior successful fetch) and the objects live in the local clone
-	// — re-cloning from source_url is unnecessary.
 	if branchRow.HeadCommitID != "" {
-		jobRow := models.FetchBranchJob{
-			RepoID: req.RepoID, BranchName: branchRow.Name,
-			Status: fetchJobStatusCompleted, CreatedAt: now, UpdatedAt: now,
-		}
-		ensureID(&jobRow)
-		if err := m.db.WithContext(ctx).Table(m.tables.FetchBranchJobs).Create(&jobRow).Error; err != nil {
-			return models.FetchBranchJob{}, fmt.Errorf("FetchBranch %s: create job row: %w", req.BranchID, err)
-		}
-		if err := m.db.WithContext(ctx).Table(m.tables.Branches).Where("id = ?", req.BranchID).
-			Updates(map[string]any{"status": branchStatusFetched, "updated_at": now}).Error; err != nil {
-			return models.FetchBranchJob{}, fmt.Errorf("FetchBranch %s: mark fetched: %w", req.BranchID, err)
-		}
-		return jobRow, nil
+		return m.createFetchJob(ctx, req.RepoID, branchRow, fetchJobStatusCompleted, branchStatusFetched)
 	}
 
-	jobRow := models.FetchBranchJob{
-		RepoID: req.RepoID, BranchName: branchRow.Name,
-		Status: fetchJobStatusPending, CreatedAt: now, UpdatedAt: now,
-	}
-	ensureID(&jobRow)
-	if err := m.db.WithContext(ctx).Table(m.tables.FetchBranchJobs).Create(&jobRow).Error; err != nil {
-		return models.FetchBranchJob{}, fmt.Errorf("FetchBranch %s: create job row: %w", req.BranchID, err)
-	}
-	jobID := jobRow.ID
-	job := jobRow
-
-	if err := m.db.WithContext(ctx).Table(m.tables.Branches).Where("id = ?", req.BranchID).
-		Updates(map[string]any{"status": branchStatusFetching, "updated_at": now}).Error; err != nil {
-		return models.FetchBranchJob{}, fmt.Errorf("FetchBranch %s: transition to fetching: %w", req.BranchID, err)
+	job, err := m.createFetchJob(ctx, req.RepoID, branchRow, fetchJobStatusPending, branchStatusFetching)
+	if err != nil {
+		return models.FetchBranchJob{}, err
 	}
 
 	jobCtx, cancel := context.WithCancel(context.Background())
 	fetchJobsMu.Lock()
-	fetchJobs[jobID] = fetchCancelEntry{cancel: cancel}
+	fetchJobs[job.ID] = fetchCancelEntry{cancel: cancel}
 	fetchJobsMu.Unlock()
 
-	go m.runFetchBranch(jobCtx, jobID, req.RepoID, req.BranchID, branchRow.Name)
+	go m.runFetchBranch(jobCtx, job.ID, req.RepoID, req.BranchID, branchRow.Name)
 
+	return job, nil
+}
+
+func (m *gitManager) createFetchJob(ctx context.Context, repoID string, branch models.Branch, jobStatus, branchStatus string) (models.FetchBranchJob, error) {
+	now := models.NowRFC3339()
+	job := models.FetchBranchJob{
+		RepoID: repoID, BranchName: branch.Name,
+		Status: jobStatus, CreatedAt: now, UpdatedAt: now,
+	}
+	ensureID(&job)
+	err := m.retryAfterMove(ctx, func() error {
+		return m.inWriteTransaction(ctx, func(scoped *gitManager) error {
+			if err := scoped.db.Table(scoped.tables.FetchBranchJobs).Create(&job).Error; err != nil {
+				return fmt.Errorf("create job row: %w", err)
+			}
+			if err := scoped.updateBranchFetchStatus(ctx, branch.ID, branchStatus, ""); err != nil {
+				return fmt.Errorf("mark branch %s: %w", branchStatus, err)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return models.FetchBranchJob{}, plainStoreError(fmt.Errorf("FetchBranch %s: %w", branch.ID, err))
+	}
 	return job, nil
 }
 
@@ -124,7 +110,6 @@ func (m *gitManager) GetFetchBranchStatus(ctx context.Context, jobID string) (mo
 	return row, nil
 }
 
-// runFetchBranch is the background goroutine started by [FetchBranch].
 func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID, branchName string) {
 	runStart := time.Now()
 	log.Printf("[fetchbranch] job=%s branch=%q repoID=%s: starting", jobID, branchName, repoID)
@@ -135,19 +120,24 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 	}()
 
 	fail := func(msg string) {
+		if ctx.Err() != nil {
+			msg = "context cancelled"
+		}
 		log.Printf("[fetchbranch] job=%s branch=%q: FAILED — %s (elapsed %s)", jobID, branchName, msg, time.Since(runStart))
-		bg := context.Background()
-		_ = m.updateFetchJobStatus(bg, jobID, fetchJobStatusFailed, msg)
-		_ = m.updateBranchFetchStatus(bg, branchID, branchStatusFetchFailed, msg)
+		m.recordFetchFailure(context.Background(), jobID, branchID, msg)
+	}
+	failStoring := func(step string, cause error) {
+		fail(plainStoreError(fmt.Errorf("fetch job %s branch %q: %s: %w", jobID, branchName, step, cause)).Error())
 	}
 
-	if err := m.updateFetchJobStatus(ctx, jobID, fetchJobStatusRunning, ""); err != nil {
+	if err := m.retryAfterMove(ctx, func() error { return m.updateFetchJobStatus(ctx, jobID, fetchJobStatusRunning, "") }); err != nil {
+		failStoring("mark job running", err)
 		return
 	}
 
 	var repoRow models.Repository
 	if err := m.db.WithContext(ctx).Table(m.tables.Repositories).Where("id = ?", repoID).First(&repoRow).Error; err != nil {
-		fail(fmt.Sprintf("get repo row %s: %v", repoID, err))
+		failStoring("get repository row", err)
 		return
 	}
 	sourceURL := repoRow.SourceURL
@@ -158,19 +148,10 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 		}
 	}
 
-	// Perform a fresh full single-branch clone so we have the complete commit
-	// history without shallow-object problems.
 	repo, newCloneDir, err := m.deepenClone(ctx, branchName, sourceURL)
 	if err != nil {
-		fail(fmt.Sprintf("full clone branch=%q: %v", branchName, err))
+		fail(fmt.Sprintf("full clone branch=%q: %v", branchName, plainCloneError(err)))
 		return
-	}
-
-	// Persist the new bare_clone_path back onto the Repository row so that
-	// loadBlobContentFromBareClone always opens the correct (fully-hydrated) clone.
-	if err := m.db.WithContext(ctx).Table(m.tables.Repositories).Where("id = ?", repoID).
-		Updates(map[string]any{"bare_clone_path": newCloneDir, "updated_at": models.NowRFC3339()}).Error; err != nil {
-		log.Printf("[fetchbranch] job=%s branch=%q: WARNING failed to update bare_clone_path to %s: %v", jobID, branchName, newCloneDir, err)
 	}
 
 	ref, err := findBranchRef(repo, branchName)
@@ -180,57 +161,109 @@ func (m *gitManager) runFetchBranch(ctx context.Context, jobID, repoID, branchID
 	}
 
 	if err := m.refuseOversizedHistory(repo, ref.Hash()); err != nil {
-		fail(err.Error())
+		fail(plainCloneError(err).Error())
 		return
 	}
 
-	seenSHAs := make(map[string]bool)
-	if err := m.walkCommitsOnly(ctx, repo, ref, seenSHAs); err != nil {
-		if ctx.Err() != nil {
-			bg := context.Background()
-			_ = m.updateFetchJobStatus(bg, jobID, fetchJobStatusFailed, "context cancelled")
-			_ = m.updateBranchFetchStatus(bg, branchID, branchStatusFetchFailed, "context cancelled")
-			return
-		}
-		fail(fmt.Sprintf("walk commits branch=%q: %v", branchName, err))
-		return
-	}
-
-	tipCommit, err := repo.CommitObject(ref.Hash())
+	head, err := m.storeFetchedBranch(ctx, fetchedBranch{
+		jobID: jobID, repoID: repoID, branchID: branchID, cloneDir: newCloneDir, repo: repo, ref: ref,
+	})
 	if err != nil {
-		fail(fmt.Sprintf("resolve tip commit branch=%q sha=%q: %v", branchName, ref.Hash().String(), err))
+		failStoring("store fetched branch", err)
 		return
-	}
-	tipTree, err := tipCommit.Tree()
-	if err != nil {
-		fail(fmt.Sprintf("resolve tip tree branch=%q: %v", branchName, err))
-		return
-	}
-	now := models.NowRFC3339()
-	rootTreeID, err := m.upsertTreeMetadataWithEdges(ctx, repo, tipTree, "", now)
-	if err != nil {
-		fail(fmt.Sprintf("walk tip tree branch=%q: %v", branchName, err))
-		return
-	}
-
-	tipSHA := ref.Hash().String()
-	if headCommitRow, err := m.commitBySHA(ctx, tipSHA); err == nil {
-		if rootTreeID != "" {
-			_ = m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", headCommitRow.ID).
-				Update("tree_id", rootTreeID).Error
-		}
-		_, _ = m.advanceBranchHead(ctx, branchID, headCommitRow.ID, "")
 	}
 
 	bg := context.Background()
-	if err := m.updateBranchFetchStatus(bg, branchID, branchStatusFetched, ""); err != nil {
-		log.Printf("[fetchbranch] job=%s branch=%q: WARNING failed to mark branch fetched: %v", jobID, branchName, err)
-	}
-	if err := m.updateFetchJobStatus(bg, jobID, fetchJobStatusCompleted, ""); err != nil {
-		log.Printf("[fetchbranch] job=%s branch=%q: WARNING failed to mark job completed: %v", jobID, branchName, err)
-	}
+	m.recordCommitInCatalog(bg, repoID, head)
 	m.publish(bg, TopicBranchFetched, BranchFetchedPayload{JobID: jobID, BranchID: branchID})
+	m.moveWhenOverUnderLock(bg)
 	log.Printf("[fetchbranch] job=%s branch=%q: ALL DONE — total elapsed %s", jobID, branchName, time.Since(runStart))
+}
+
+type fetchedBranch struct {
+	jobID    string
+	repoID   string
+	branchID string
+	cloneDir string
+	repo     *gogit.Repository
+	ref      *gogitplumbing.Reference
+}
+
+func (m *gitManager) storeFetchedBranch(ctx context.Context, fetched fetchedBranch) (models.Commit, error) {
+	var head models.Commit
+	m.moveWhenOverUnderLock(ctx)
+	err := m.retryAfterMove(ctx, func() error {
+		return m.inWriteTransaction(ctx, func(scoped *gitManager) error {
+			var err error
+			head, err = scoped.writeFetchedRows(ctx, fetched)
+			return err
+		})
+	})
+	return head, err
+}
+
+func (m *gitManager) writeFetchedRows(ctx context.Context, fetched fetchedBranch) (models.Commit, error) {
+	var none models.Commit
+	if err := m.db.WithContext(ctx).Table(m.tables.Repositories).Where("id = ?", fetched.repoID).
+		Updates(map[string]any{"bare_clone_path": fetched.cloneDir, "updated_at": models.NowRFC3339()}).Error; err != nil {
+		return none, fmt.Errorf("save clone path: %w", err)
+	}
+	if err := m.walkCommitsOnly(ctx, fetched.repo, fetched.ref, map[string]bool{}); err != nil {
+		return none, fmt.Errorf("walk commits: %w", err)
+	}
+	tipSHA := fetched.ref.Hash().String()
+	tipCommit, err := fetched.repo.CommitObject(fetched.ref.Hash())
+	if err != nil {
+		return none, fmt.Errorf("resolve tip commit %s: %w", shortSHA(tipSHA), err)
+	}
+	tipTree, err := tipCommit.Tree()
+	if err != nil {
+		return none, fmt.Errorf("resolve tip tree: %w", err)
+	}
+	rootTreeID, err := m.upsertTreeMetadataWithEdges(ctx, fetched.repo, tipTree, "", models.NowRFC3339())
+	if err != nil {
+		return none, fmt.Errorf("walk tip tree: %w", err)
+	}
+	head, err := m.commitBySHA(ctx, tipSHA)
+	if err != nil {
+		return none, fmt.Errorf("find tip commit row %s: %w", shortSHA(tipSHA), err)
+	}
+	if rootTreeID != "" {
+		if err := m.db.WithContext(ctx).Table(m.tables.Commits).Where("id = ?", head.ID).
+			Update("tree_id", rootTreeID).Error; err != nil {
+			return none, fmt.Errorf("set tip commit tree: %w", err)
+		}
+	}
+	if _, err := m.withoutCatalog().advanceBranchHead(ctx, fetched.branchID, head.ID, ""); err != nil {
+		return none, fmt.Errorf("advance branch head: %w", err)
+	}
+	if err := m.updateBranchFetchStatus(ctx, fetched.branchID, branchStatusFetched, ""); err != nil {
+		return none, fmt.Errorf("mark branch fetched: %w", err)
+	}
+	if err := m.updateFetchJobStatus(ctx, fetched.jobID, fetchJobStatusCompleted, ""); err != nil {
+		return none, fmt.Errorf("mark job completed: %w", err)
+	}
+	return head, nil
+}
+
+func (m *gitManager) withoutCatalog() *gitManager {
+	scoped := *m
+	scoped.catalog = nil
+	return &scoped
+}
+
+func (m *gitManager) recordFetchFailure(ctx context.Context, jobID, branchID, msg string) {
+	err := m.retryAfterMove(ctx, func() error {
+		return m.inWriteTransaction(ctx, func(scoped *gitManager) error {
+			if err := scoped.updateFetchJobStatus(ctx, jobID, fetchJobStatusFailed, msg); err != nil {
+				return err
+			}
+			return scoped.updateBranchFetchStatus(ctx, branchID, branchStatusFetchFailed, msg)
+		})
+	})
+	if err != nil {
+		log.Printf("[fetchbranch] job=%s: WARNING failed to record the failure: %v", jobID, err)
+	}
 }
 
 // deepenClone performs a fresh full (non-shallow) single-branch clone of
@@ -346,7 +379,7 @@ func (m *gitManager) upsertTreeMetadataWithEdges(ctx context.Context, repo *gogi
 				if err := m.db.WithContext(ctx).Table(m.tables.TreeBlobs).
 					Clauses(clause.OnConflict{DoNothing: true}).
 					Create(&models.TreeBlob{TreeID: treeID, BlobID: blobID}).Error; err != nil {
-					log.Printf("[upsertTree] link tree_blobs path=%q: %v (non-fatal)", entryPath, err)
+					return treeID, fmt.Errorf("link tree_blobs path=%q: %w", entryPath, err)
 				}
 			}
 		} else {
@@ -363,7 +396,7 @@ func (m *gitManager) upsertTreeMetadataWithEdges(ctx context.Context, repo *gogi
 				if err := m.db.WithContext(ctx).Table(m.tables.TreeSubtrees).
 					Clauses(clause.OnConflict{DoNothing: true}).
 					Create(&models.TreeSubtree{TreeID: treeID, SubtreeID: subTreeID}).Error; err != nil {
-					log.Printf("[upsertTree] link tree_subtrees path=%q: %v (non-fatal)", entryPath, err)
+					return treeID, fmt.Errorf("link tree_subtrees path=%q: %w", entryPath, err)
 				}
 			}
 		}

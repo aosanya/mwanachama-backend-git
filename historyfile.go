@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -136,10 +137,11 @@ func requireHistoryFile(path string) error {
 }
 
 type historyFiles struct {
-	dir          string
-	maxFileBytes int64
-	mu           sync.Mutex
-	readers      map[int]*gorm.DB
+	dir               string
+	maxFileBytes      int64
+	mu                sync.Mutex
+	readers           map[int]*gorm.DB
+	stayedOverAtBytes atomic.Int64
 }
 
 func newHistoryFiles(dir string) *historyFiles {
@@ -147,6 +149,22 @@ func newHistoryFiles(dir string) *historyFiles {
 }
 
 func (h *historyFiles) path(number int) string { return HistoryFilePath(h.dir, number) }
+
+func (h *historyFiles) moveIsDue(size int64) bool {
+	if size < repoDatabaseMoveAtBytes {
+		h.stayedOverAtBytes.Store(0)
+		return false
+	}
+	stayed := h.stayedOverAtBytes.Load()
+	return stayed == 0 || size >= stayed+historyMoveAgainAfterBytes
+}
+
+func (h *historyFiles) noteSizeAfterMove(size int64) {
+	if size < repoDatabaseMoveAtBytes {
+		size = 0
+	}
+	h.stayedOverAtBytes.Store(size)
+}
 
 func (h *historyFiles) numbers(ctx context.Context, repo *gorm.DB) ([]int, error) {
 	var numbers []int

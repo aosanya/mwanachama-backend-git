@@ -61,7 +61,7 @@ func (m *gitManager) moveWhenOver(ctx context.Context) {
 		return
 	}
 	size, err := m.repositoryIndexBytes(ctx)
-	if err != nil || size < repoDatabaseMoveAtBytes {
+	if err != nil || !m.history.moveIsDue(size) {
 		return
 	}
 	if err := m.moveOldRows(ctx); err != nil {
@@ -87,6 +87,14 @@ func (m *gitManager) moveUnderLock(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+func (m *gitManager) retryAfterMove(ctx context.Context, write func() error) error {
+	err := write()
+	if m.history != nil && databaseIsFull(err) && m.moveUnderLock(ctx) == nil {
+		err = write()
+	}
+	return err
 }
 
 func (m *gitManager) writeWithMove(ctx context.Context, write func() error) error {
@@ -150,6 +158,7 @@ func (m *gitManager) moveOldRows(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	m.history.noteSizeAfterMove(after)
 	mv.report(before, after)
 	return nil
 }

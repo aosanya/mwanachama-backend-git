@@ -13,6 +13,7 @@ const (
 
 	repoDatabaseMoveAtBytes     = 30000000
 	repoDatabaseMoveDownToBytes = 20000000
+	historyMoveAgainAfterBytes  = 2000000
 	historyFileMaxBytes         = repoFileMaxBytes
 	historyProtectedDepth       = 50
 )
@@ -30,4 +31,11 @@ func plainWriteError(err error) error {
 		return ErrRepositoryFull
 	}
 	return err
+}
+
+func plainStoreError(cause error) error {
+	if databaseIsFull(cause) {
+		return hiddenStorageFailure(ErrRepositoryFull, cause)
+	}
+	return repositoryUnreadable(cause)
 }
