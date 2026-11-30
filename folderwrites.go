@@ -181,3 +181,22 @@ func (m *gitManager) linkRootToBlobs(ctx context.Context, rootID string, blobs [
 		log.Printf("link tree_blobs of tree %s: %v (non-fatal)", rootID, err)
 	}
 }
+
+func (m *gitManager) storeFolderCommit(ctx context.Context, files map[string]plumbing.Hash, commit *object.Commit, row models.Commit, parentIDs, blobIDs []string) (models.Commit, error) {
+	rootID, rootSHA, err := m.storeTreesOfFiles(ctx, files)
+	if err != nil {
+		return models.Commit{}, err
+	}
+	commit.TreeHash = plumbing.NewHash(rootSHA)
+	row.TreeID = rootID
+	stored, err := m.storeCommit(ctx, commit, row, parentIDs)
+	if err != nil {
+		return models.Commit{}, err
+	}
+	blobs := make([]models.Blob, len(blobIDs))
+	for i, id := range blobIDs {
+		blobs[i].ID = id
+	}
+	m.linkRootToBlobs(ctx, rootID, blobs)
+	return stored, nil
+}

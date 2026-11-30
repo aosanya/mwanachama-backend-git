@@ -41,6 +41,17 @@ func (m *gitManager) writeMergeCommit(ctx context.Context, repositoryID string, 
 		blobIDs = append(blobIDs, entry.BlobID)
 	}
 
+	signature := object.Signature{Name: mergeAuthorName, Email: mergeAuthorEmail, When: commitTime}
+	if m.treesAsEntries() {
+		commit := &object.Commit{ParentHashes: parentHashes, Author: signature, Committer: signature, Message: message}
+		stored, err := m.storeFolderCommit(ctx, fileMap, commit, mergeCommitRow(repositoryID, message, now), parentIDs, blobIDs)
+		if err != nil {
+			return models.Commit{}, fmt.Errorf("merge commit: %w", err)
+		}
+		stored.ParentIDs = parentIDs
+		return stored, nil
+	}
+
 	rootTreeHash, treeRecords, err := buildNestedTrees(fileMap)
 	if err != nil {
 		return models.Commit{}, fmt.Errorf("merge commit: %w", err)
@@ -61,7 +72,6 @@ func (m *gitManager) writeMergeCommit(ctx context.Context, repositoryID string, 
 		}
 	}
 
-	signature := object.Signature{Name: mergeAuthorName, Email: mergeAuthorEmail, When: commitTime}
 	gitCommitObj := &object.Commit{
 		TreeHash:     rootTreeHash,
 		ParentHashes: parentHashes,
@@ -77,19 +87,9 @@ func (m *gitManager) writeMergeCommit(ctx context.Context, repositoryID string, 
 	commitRaw, _ := io.ReadAll(commitR)
 	_ = commitR.Close()
 
-	commitRow := models.Commit{
-		SHA:            commitMemObj.Hash().String(),
-		Message:        message,
-		AuthorName:     mergeAuthorName,
-		AuthorEmail:    mergeAuthorEmail,
-		AuthorAt:       now,
-		CommitterName:  mergeAuthorName,
-		CommitterEmail: mergeAuthorEmail,
-		CommittedAt:    now,
-		TreeID:         rootTreeID,
-		CreatedAt:      now,
-	}
-	commitRow.RepositoryID = repositoryID
+	commitRow := mergeCommitRow(repositoryID, message, now)
+	commitRow.SHA = commitMemObj.Hash().String()
+	commitRow.TreeID = rootTreeID
 	commitRow.Data = base64.StdEncoding.EncodeToString(commitRaw)
 	commitRow.Size = commitMemObj.Size()
 	ensureID(&commitRow)
@@ -118,4 +118,18 @@ func (m *gitManager) writeMergeCommit(ctx context.Context, repositoryID string, 
 	commit.RepositoryID = repositoryID
 	commit.ParentIDs = parentIDs
 	return commit, nil
+}
+
+func mergeCommitRow(repositoryID, message, now string) models.Commit {
+	return models.Commit{
+		RepositoryID:   repositoryID,
+		Message:        message,
+		AuthorName:     mergeAuthorName,
+		AuthorEmail:    mergeAuthorEmail,
+		AuthorAt:       now,
+		CommitterName:  mergeAuthorName,
+		CommitterEmail: mergeAuthorEmail,
+		CommittedAt:    now,
+		CreatedAt:      now,
+	}
 }

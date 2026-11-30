@@ -168,6 +168,15 @@ func (m *gitManager) writeReplayedCommit(ctx context.Context, repositoryID strin
 		fileMap[path] = plumbing.NewHash(entry.SHA)
 		blobIDs = append(blobIDs, entry.BlobID)
 	}
+	if m.treesAsEntries() {
+		commit := replayedCommitObject(step, plumbing.NewHash(parentRow.SHA), commitTime)
+		stored, err := m.storeFolderCommit(ctx, fileMap, commit, replayedCommitRow(repositoryID, step, now), []string{parentID}, blobIDs)
+		if err != nil {
+			return models.Commit{}, err
+		}
+		stored.ParentIDs = []string{parentID}
+		return stored, nil
+	}
 	rootTreeHash, treeRecords, err := buildNestedTrees(fileMap)
 	if err != nil {
 		return models.Commit{}, fmt.Errorf("build trees: %w", err)
@@ -188,19 +197,8 @@ func (m *gitManager) writeReplayedCommit(ctx context.Context, repositoryID strin
 		}
 	}
 
-	authoredAt, parseErr := time.Parse(time.RFC3339, step.original.AuthorAt)
-	if parseErr != nil {
-		authoredAt = commitTime
-	}
-	author := object.Signature{Name: step.original.AuthorName, Email: step.original.AuthorEmail, When: authoredAt}
-	committer := object.Signature{Name: mergeAuthorName, Email: mergeAuthorEmail, When: commitTime}
-	gitCommitObj := &object.Commit{
-		TreeHash:     rootTreeHash,
-		ParentHashes: []plumbing.Hash{plumbing.NewHash(parentRow.SHA)},
-		Author:       author,
-		Committer:    committer,
-		Message:      step.original.Message,
-	}
+	gitCommitObj := replayedCommitObject(step, plumbing.NewHash(parentRow.SHA), commitTime)
+	gitCommitObj.TreeHash = rootTreeHash
 	commitMemObj := &plumbing.MemoryObject{}
 	if err := gitCommitObj.Encode(commitMemObj); err != nil {
 		return models.Commit{}, fmt.Errorf("encode commit: %w", err)
@@ -215,19 +213,9 @@ func (m *gitManager) writeReplayedCommit(ctx context.Context, repositoryID strin
 		return models.Commit{}, fmt.Errorf("read encoded commit: %w", err)
 	}
 
-	commitRow := models.Commit{
-		SHA:            commitMemObj.Hash().String(),
-		Message:        step.original.Message,
-		AuthorName:     step.original.AuthorName,
-		AuthorEmail:    step.original.AuthorEmail,
-		AuthorAt:       step.original.AuthorAt,
-		CommitterName:  mergeAuthorName,
-		CommitterEmail: mergeAuthorEmail,
-		CommittedAt:    now,
-		TreeID:         rootTreeID,
-		CreatedAt:      now,
-	}
-	commitRow.RepositoryID = repositoryID
+	commitRow := replayedCommitRow(repositoryID, step, now)
+	commitRow.SHA = commitMemObj.Hash().String()
+	commitRow.TreeID = rootTreeID
 	commitRow.Data = base64.StdEncoding.EncodeToString(commitRaw)
 	commitRow.Size = commitMemObj.Size()
 	ensureID(&commitRow)
@@ -254,4 +242,31 @@ func (m *gitManager) writeReplayedCommit(ctx context.Context, repositoryID strin
 
 	commitRow.ParentIDs = []string{parentID}
 	return commitRow, nil
+}
+
+func replayedCommitObject(step replayedCommit, parent plumbing.Hash, commitTime time.Time) *object.Commit {
+	authoredAt, err := time.Parse(time.RFC3339, step.original.AuthorAt)
+	if err != nil {
+		authoredAt = commitTime
+	}
+	return &object.Commit{
+		ParentHashes: []plumbing.Hash{parent},
+		Author:       object.Signature{Name: step.original.AuthorName, Email: step.original.AuthorEmail, When: authoredAt},
+		Committer:    object.Signature{Name: mergeAuthorName, Email: mergeAuthorEmail, When: commitTime},
+		Message:      step.original.Message,
+	}
+}
+
+func replayedCommitRow(repositoryID string, step replayedCommit, now string) models.Commit {
+	return models.Commit{
+		RepositoryID:   repositoryID,
+		Message:        step.original.Message,
+		AuthorName:     step.original.AuthorName,
+		AuthorEmail:    step.original.AuthorEmail,
+		AuthorAt:       step.original.AuthorAt,
+		CommitterName:  mergeAuthorName,
+		CommitterEmail: mergeAuthorEmail,
+		CommittedAt:    now,
+		CreatedAt:      now,
+	}
 }
