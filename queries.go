@@ -63,13 +63,12 @@ SELECT id FROM kw WHERE depth > 0`, t.Keywords)
 
 func BlobsAtCommit(db *gorm.DB, t tableSet, commitID string) ([]models.Blob, error) {
 	q := fmt.Sprintf(`
-WITH RECURSIVE tr(id, depth) AS (
-    SELECT tree_id AS id, 0 AS depth FROM %[1]s WHERE id = ? AND tree_id <> ''
+WITH RECURSIVE tr(id) AS (
+    SELECT tree_id AS id FROM %[1]s WHERE id = ? AND tree_id <> ''
   UNION
-    SELECT ts.subtree_id, tr.depth + 1
+    SELECT ts.subtree_id
     FROM %[2]s ts
     JOIN tr ON ts.tree_id = tr.id
-    WHERE tr.depth < 3
 )
 SELECT DISTINCT b.*
 FROM %[3]s b
