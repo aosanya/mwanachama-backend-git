@@ -51,6 +51,12 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
 	}
+	searcher, err = folderSearcherWhenNoneGiven(path, s, searcher)
+	if err != nil {
+		closeObjectStore(objects)
+		_ = handle.Close()
+		return nil, fmt.Errorf("OpenRepoFile %s: %w", path, err)
+	}
 	manager, err := NewGitManager(db, s, pub, locker, searcher, append(opts, withSingleRepository(), withBlobBytes(bytesHome))...)
 	if err != nil {
 		closeObjectStore(objects)
@@ -69,6 +75,13 @@ func openBlobBytes(path string) (*ObjectStore, blobBytes, error) {
 		return nil, nil, err
 	}
 	return store, objectBlobBytes{store: store}, nil
+}
+
+func folderSearcherWhenNoneGiven(path string, s *spec.Spec, searcher BlobSearcher) (BlobSearcher, error) {
+	if searcher != nil || filepath.Base(path) != repoDatabaseName {
+		return searcher, nil
+	}
+	return NewRepositoryFolderSearcher(filepath.Dir(path), s)
 }
 
 func closeObjectStore(store *ObjectStore) {

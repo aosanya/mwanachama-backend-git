@@ -35,10 +35,7 @@ Measured in the tests: a file filled with 1,000,000-byte text objects holds 30 o
 
 ## The searcher for a repository folder
 
-```go
-searcher, err := NewRepositoryFolderSearcher(dir, spec)
-rf, err := OpenRepoFile(filepath.Join(dir, "repo.db"), spec, pub, locker, searcher)
-```
+`OpenRepoFile` uses it on its own when the file is `repo.db` and no searcher is given, so the routed manager and every repository folder search their own files. A caller can still pass another `BlobSearcher`, and a legacy single file with no searcher keeps answering an empty list.
 
 `Search(ctx, query, limit)` does this:
 
@@ -59,7 +56,6 @@ Hub decision D-35: no message a person or an agent sees may name `repo.db`, obje
 
 ## Open points
 
-- **Wiring.** `OpenRepoFile` and `NewRoutedGitManager` still pass a nil searcher, so a repository folder answers an empty list until a caller passes `NewRepositoryFolderSearcher`. The fix is one line in `OpenRepoFile`: use the folder searcher when the file is `repo.db` and no searcher was given. It was left out because `repofile.go` was outside the files G144 could edit.
 - **Older sealed files.** A sealed objects file written before G144 has no `object_fts`, and a search that attaches it fails. Phase 6 (G139) converts repositories and rewrites them. Each such repository needs that rewrite, or an index built once into a copy of the file.
 - **Other G135 messages.** `ErrRepoDatabaseMissing`, `ErrObjectsFileMissing` and `ErrObjectTooLarge` in `objectstore.go`, and the path text added to them, still name `repo.db` and objects files. A write that fails (`WriteFile`, a push) can show them. They were left as they are.
 
