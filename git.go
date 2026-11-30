@@ -444,6 +444,7 @@ type gitManager struct {
 	singleRepository bool
 	blobBytes        blobBytes
 	history          *historyFiles
+	fileRows         *fileRowFiles
 	headIndex        *headFileIndex
 	headDropOnly     bool
 }

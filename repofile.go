@@ -17,10 +17,11 @@ const repoFileBusyTimeoutMillis = 10000
 
 type RepoFile struct {
 	GitManager
-	path    string
-	sql     *sql.DB
-	objects *ObjectStore
-	history *historyFiles
+	path     string
+	sql      *sql.DB
+	objects  *ObjectStore
+	history  *historyFiles
+	fileRows *fileRowFiles
 }
 
 func withSingleRepository() Option {
@@ -63,13 +64,19 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "history files", err)
 	}
+	fileRows, err := openFileRowFiles(path, handle)
+	if err != nil {
+		closeObjectStore(objects)
+		_ = handle.Close()
+		return nil, openRepoFileFailed(path, "file rows", err)
+	}
 	searcher, err = folderSearcherWhenNoneGiven(path, s, searcher)
 	if err != nil {
 		closeObjectStore(objects)
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "file search", err)
 	}
-	opts = append(opts, withSingleRepository(), withBlobBytes(bytesHome), withHistoryFiles(history))
+	opts = append(opts, withSingleRepository(), withBlobBytes(bytesHome), withHistoryFiles(history), withFileRowFiles(fileRows))
 	if filepath.Base(path) == repoDatabaseName {
 		opts = append(opts, withHeadFileIndex())
 	}
@@ -89,7 +96,7 @@ func OpenRepoFile(
 		_ = handle.Close()
 		return nil, openRepoFileFailed(path, "head files", err)
 	}
-	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects, history: history}, nil
+	return &RepoFile{GitManager: manager, path: path, sql: handle, objects: objects, history: history, fileRows: fileRows}, nil
 }
 
 func createHeadFileTablesFor(path string, handle *sql.DB) error {
@@ -162,6 +169,9 @@ func (r *RepoFile) Path() string { return r.path }
 func (r *RepoFile) Close() error {
 	if r.history != nil {
 		_ = r.history.Close()
+	}
+	if r.fileRows != nil {
+		_ = r.fileRows.Close()
 	}
 	var objectsErr error
 	if r.objects != nil {
