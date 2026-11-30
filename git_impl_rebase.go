@@ -3,6 +3,7 @@ package mwanachamagit
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -23,6 +24,8 @@ type RebaseBranchRequest struct {
 type replayedCommit struct {
 	original models.Commit
 	merged   mergeTree
+	rootSHA  string
+	fresh    []plannedTree
 }
 
 func (m *gitManager) RebaseBranch(ctx context.Context, req RebaseBranchRequest) (models.Branch, error) {
@@ -129,6 +132,16 @@ func (m *gitManager) ownCommits(ctx context.Context, headID, baseID string) ([]m
 }
 
 func (m *gitManager) replayTrees(ctx context.Context, branch, target models.Branch, own []models.Commit) ([]replayedCommit, error) {
+	if m.treesAsEntries() {
+		replay, err := m.replayByTrees(ctx, branch, target, own)
+		if !errors.Is(err, errTreeNotStored) {
+			return replay, err
+		}
+	}
+	return m.replayByFileMaps(ctx, branch, target, own)
+}
+
+func (m *gitManager) replayByFileMaps(ctx context.Context, branch, target models.Branch, own []models.Commit) ([]replayedCommit, error) {
 	tip, err := m.mergeTreeAt(ctx, target.HeadCommitID)
 	if err != nil {
 		return nil, err
@@ -154,6 +167,9 @@ func (m *gitManager) replayTrees(ctx context.Context, branch, target models.Bran
 }
 
 func (m *gitManager) writeReplayedCommit(ctx context.Context, repositoryID string, step replayedCommit, parentID string) (models.Commit, error) {
+	if step.rootSHA != "" {
+		return m.writeReplayedOnTree(ctx, repositoryID, step, parentID)
+	}
 	commitTime := time.Now().UTC()
 	now := commitTime.Format(time.RFC3339)
 

@@ -25,8 +25,12 @@ func (m *gitManager) loadMergeSide(ctx context.Context, entry mergeEntry, presen
 		Where("id = ?", entry.BlobID).First(&blob).Error; err != nil {
 		return mergeSide{}, fmt.Errorf("merge content: read blob %s: %w", entry.BlobID, err)
 	}
+	return m.mergeSideOfBlob(blob)
+}
+
+func (m *gitManager) mergeSideOfBlob(blob models.Blob) (mergeSide, error) {
 	if err := m.fillBlobContent(&blob); err != nil {
-		return mergeSide{}, fmt.Errorf("merge content: read bytes of blob %s: %w", entry.BlobID, err)
+		return mergeSide{}, fmt.Errorf("merge content: read bytes of blob %s: %w", blob.ID, err)
 	}
 	return mergeSide{present: true, usable: blobIsMergeableText(blob), text: blob.Content}, nil
 }

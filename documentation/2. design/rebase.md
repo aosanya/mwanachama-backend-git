@@ -24,6 +24,7 @@ Step 2 is what makes a repeated rebase harmless: after a rebase the merge base i
 The own commits are the first-parent chain from the branch head down to the merge base, oldest first. A merge commit among them is refused with an error; rebasing merge commits is not supported.
 
 For each commit `c` with parent `p`, `mergeTrees(tree(p), tip tree so far, tree(c))` decides each path, exactly as in a merge but with the commit's own parent as the base. The merged tree is the next tip tree. The first tip tree is the target head's tree.
+In a repository folder this runs on root trees and skips equal folders, as a merge does; see `trees-and-commits.md` in 3. implementation.
 
 All trees are computed in memory before any row is written, so a conflict in a later commit leaves nothing behind.
 

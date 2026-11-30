@@ -92,6 +92,47 @@ The cost is measured in `trees_compared_test.go` by a callback on the database c
 | `Log` by path, 13 commits that leave `a/` alone, path 4 folders deep | 100 trees | 16 |
 | `Log` by path, 12 commits, path 4 folders deep, half of them change it | 92 trees | at most 48 |
 
+## Merge and rebase compare three trees (G143, TD-7007)
+
+`git_impl_merge_trees.go` holds the comparison. It uses the same `treeReader` as `Diff`, so a tree SHA is opened once per call and rows moved into history files are found.
+
+`planMerge` takes the folder SHA of the merge base, the default head and the source head, and decides the whole folder before it opens anything.
+
+| Folders | Result | Trees opened |
+|---------|--------|--------------|
+| default and source equal, or source equal to base | The default folder | None |
+| default equal to base | The source folder | None |
+| All three differ | Each name is decided on its own: a file by the rule of `mergeTrees` (default equal to base takes source, source equal to base takes default, both equal takes it, else an overlap), a folder by planning its three folders | The three trees |
+
+An overlap is kept with its three file states and is not decided by the walk. A name that is a file on one side and a folder on another is decided as a file and as a folder, as the two file maps did. A mode is kept from the side that is chosen. A folder left empty is dropped.
+
+A merge then runs these steps in this order, and nothing is written before the last check.
+
+1. Plan the three roots.
+2. Read the three versions of each overlap through `blobsForFiles` and give them to `mergeLines`, which is unchanged. A conflict or a file over the size limit stops here with nothing written.
+3. Store the resolved texts as blobs.
+4. `treeBuilder` computes the SHA of every changed folder from the bottom up, and keeps only the trees that no loaded tree already has. Only the folders on a path that changed are new.
+5. Store those trees, then the merge commit with its two parents and the root tree.
+
+A rebase plans every commit the same way with the commit's own parent as the base, and the tip so far as the default side. Each step puts its new trees in the reader before the next step, so a tree is read once. Any overlap refuses the rebase with the sorted paths, as before. All commits are planned before the first row is written, as before; the trees and the commit of a step are written when that step is written.
+
+A repository that keeps its trees as entries uses this path. The shared-database manager, and a commit whose tree row has no entries (a fetch stub, `errTreeNotStored`), use the file-map comparison as before: `mergeTreeAt`, `mergeTrees`, `resolveOverlaps` and `writeMergeCommit` stay for them. The decision is taken before anything is written, so the fallback never repeats a write.
+
+The two paths give the same files. The one difference: the new path keeps the mode of a file (an executable stays executable), where the file maps wrote every file as a regular file.
+
+Trees opened, counted by `merge_trees_compared_test.go` from the start of the call to the first commit row written:
+
+| Measured | Before | After |
+|----------|--------|-------|
+| Merge, one file changed on each side in different folders, 16 files | 20 | 4 |
+| Merge, the same, 256 files | 68 | 4 |
+| Merge, both changes in one folder, 16 files | 20 | 8 |
+| Merge, the same, 256 files | 68 | 8 |
+| Rebase of two commits onto a changed target, 16 files | 30 | 5 |
+| Rebase of two commits onto a changed target, 256 files | 102 | 5 |
+
+The count of a whole merge call is 9 at 16 files and 21 at 256. The trees opened after the merge commit belong to the edge copy that follows a merge (`replicateDocEdges`, TD-7008), not to the merge.
+
 ## Rows written by G136, until G139 converts them
 
 A repository folder written before G142 has one tree row per path, holding raw bytes, entries in the old spellings and a path. It also has a `tree_blob` link for every file of every tool-written commit, and a commit row with raw bytes for each commit.
@@ -128,6 +169,7 @@ The 2. design page names the acceptance set as the feature suite plus nested-pat
 | `commitrows_test.go` | A commit listed twice, in two batches of 500, keeps its parents once. `Log` of a long history with merges lists a commit more than once, and a doubled parent list made a good merge commit look forged. `TestRepoFileConcurrency_ManyAgentsMergeIntoOneRepositoryFile` found it. |
 | `clone_regenerated_test.go` | Trees and commits without raw bytes clone byte-identical. A commit with no tree is not served. |
 | `trees_compared_test.go` | `Diff` and `Log` by path give the answers they gave, and open only the trees of what changed: no tree of an equal folder, none for a commit against itself, 4 trees for one changed file at 16 and at 256 files, at most one tree per folder of the path per commit |
+| `merge_trees_compared_test.go` | Merge and rebase give the files, conflicts and history they gave (clean line merges in nested folders, deletes on one side, a conflict on a delete, a refused rebase), open no tree of a folder equal in base, ours and theirs, and open the same number of trees at 16 and at 256 files |
 | `treeentries_test.go`, `commitfields_test.go`, `treerows_test.go`, `treewalk_test.go`, `folderwrites_test.go` | The parts on their own |
 
 The red tests were first shown failing on main by assertion, before the code that makes them pass. The order is in the issue's Log.

@@ -212,6 +212,20 @@ func (m *gitManager) mergeIntoDefault(ctx context.Context, source, expectedDefau
 		return m.advanceBranchHead(ctx, expectedDefault.ID, source.HeadCommitID, expectedDefault.HeadCommitID)
 	}
 
+	if m.treesAsEntries() {
+		reader := m.newTreeReader(ctx)
+		plan, err := m.planMergeOfCommits(reader, base, expectedDefault.HeadCommitID, source.HeadCommitID)
+		if !errors.Is(err, errTreeNotStored) {
+			if err != nil {
+				return models.Branch{}, err
+			}
+			return m.mergeIntoDefaultByTrees(ctx, plan, reader, source, expectedDefault)
+		}
+	}
+	return m.mergeIntoDefaultByFileMaps(ctx, source, expectedDefault, base)
+}
+
+func (m *gitManager) mergeIntoDefaultByFileMaps(ctx context.Context, source, expectedDefault models.Branch, base string) (models.Branch, error) {
 	baseTree, err := m.mergeTreeAt(ctx, base)
 	if err != nil {
 		return models.Branch{}, err

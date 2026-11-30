@@ -19,6 +19,7 @@ Everything after the first line runs under the merge lock (the ref lock), so the
 ## Three-way merge
 
 `mergeTrees` takes the file trees of the merge base, the default head and the source head, and decides each path on its own.
+In a repository folder the same rule runs on the three root trees and skips every folder whose SHA is equal on enough sides, so the cost follows the change; see `trees-and-commits.md` in 3. implementation.
 
 | Base, default, source | Merged tree |
 |-----------------------|-------------|
