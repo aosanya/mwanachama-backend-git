@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/aosanya/mwanachama-backend-git/models"
@@ -976,5 +977,25 @@ func TestRepoFileFeatures_SearchBlobsWithoutSearcher(t *testing.T) {
 	}
 	if got == nil || len(got) != 0 {
 		t.Fatalf("expected an empty non-nil slice, got %#v", got)
+	}
+}
+
+func TestRepoFileFeatures_Compare(t *testing.T) {
+	ctx := context.Background()
+	rf, repo, main := newFeatureRepo(t)
+	writeFeatureFiles(t, rf, main.ID, []featureFile{{Path: "a.txt", Content: "one\ntwo\n"}})
+	feature, err := rf.CreateBranch(ctx, CreateBranchRequest{RepositoryID: repo.ID, Name: "feature", FromBranchID: main.ID})
+	if err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	writeFeatureFiles(t, rf, feature.ID, []featureFile{{Path: "a.txt", Content: "one\nTWO\n"}})
+	writeFeatureFiles(t, rf, main.ID, []featureFile{{Path: "later.txt", Content: "main moved on\n"}})
+
+	got, err := rf.Compare(ctx, CompareRequest{Repo: featureRepoName, From: main.Name, To: "feature", Mode: CompareModePatch})
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if got.Total != 1 || len(got.Items) != 1 || got.Items[0].Path != "a.txt" || !strings.Contains(got.Items[0].Patch, "\n-two\n+TWO\n") {
+		t.Fatalf("Compare in one repository file = %+v, want a.txt with two changed to TWO and not later.txt", got)
 	}
 }

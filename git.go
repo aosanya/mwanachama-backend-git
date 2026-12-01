@@ -215,6 +215,8 @@ type GitManager interface {
 	// Returns [ErrRefNotFound] if either ref cannot be resolved.
 	Diff(ctx context.Context, fromRef, toRef string) ([]FileDiff, error)
 
+	Compare(ctx context.Context, req CompareRequest) (Comparison, error)
+
 	// ── Repository Import ───────────────────────────────────────────────
 
 	// ImportRepo begins an async import of a public Git repository.

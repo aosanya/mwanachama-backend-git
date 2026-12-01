@@ -58,6 +58,8 @@ var ErrMergeNotPermitted = errors.New("merge not permitted")
 
 var ErrQueryRequired = errors.New("query must not be empty")
 
+var ErrCompareChoice = errors.New("mode must be files or patch, and base must be merge-base or tips")
+
 var ErrTitleRequired = errors.New("title is required")
 
 var ErrSourceBranchRequired = errors.New("source_branch_id is required")

@@ -50,6 +50,7 @@ func Sentinels() map[string]error {
 		"ErrContentTampered":              ErrContentTampered,
 		"ErrMergeNotPermitted":            ErrMergeNotPermitted,
 		"ErrQueryRequired":                ErrQueryRequired,
+		"ErrCompareChoice":                ErrCompareChoice,
 		"ErrTitleRequired":                ErrTitleRequired,
 		"ErrSourceBranchRequired":         ErrSourceBranchRequired,
 		"ErrMergeConflicted":              ErrMergeConflicted,

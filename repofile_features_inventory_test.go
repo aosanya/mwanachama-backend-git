@@ -47,8 +47,9 @@ var repoFileFeatureInventory = map[string]string{
 	"DeleteFile":    featuresContentFile,
 	"ListDirectory": featuresContentFile,
 
-	"Log":  featuresContentFile,
-	"Diff": featuresContentFile,
+	"Log":     featuresContentFile,
+	"Diff":    featuresContentFile,
+	"Compare": featuresContentFile,
 
 	"RollbackByWorkflowRun": featuresContentFile,
 

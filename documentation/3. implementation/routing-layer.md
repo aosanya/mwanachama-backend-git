@@ -56,6 +56,7 @@ register the entry and `Create` would then fail on the second `Register`.
 | `routed_git_branches.go` | branch calls and file calls (write, read, delete, list, log), rebase |
 | `routed_git_requests.go` | merge requests, tags, rollback by workflow run |
 | `routed_git_graph.go` | diff, import (refused), keywords, edges, graph, fetch, pushed-branch indexing, blob search |
+| `routed_git_compare.go` | `Compare` |
 | `routed_git_smarthttp.go` | `SmartHTTPHandler` and the `GitManager` assertion |
 | `repository_file_stat.go` | `RepositoryFileAt`, `RepositoryFolderAt`, `RepositoryFileInFolder` |
 
@@ -74,6 +75,7 @@ register the entry and `Create` would then fail on the second `Register`.
 | `GetKeyword`, `GetKeywordTree`, `UpdateKeyword`, `DeleteKeyword` | keyword id, probed with `GetKeyword` |
 | `GetImportStatus`, `CancelImport`, `GetFetchBranchStatus` | job id, probed with the status call |
 | `Diff` | each file is tried; `ErrRefNotFound` means not here |
+| `Compare` | the repository id, or else its name, when the request names one; otherwise each file is tried as for `Diff` |
 | `ListMergeRequests` | the repository id when the filter has one, otherwise every file, merged and cut to the limit |
 | `RollbackByWorkflowRun` | every file; the counts are summed |
 | `CreateKeyword` | the file of the parent keyword; a root keyword goes to the first repository in the catalog, and with none it is `ErrRepoNotInitialised` |

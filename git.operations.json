@@ -547,22 +547,14 @@
     "diff": {
       "method": "GET",
       "path": "/diff",
-      "call": "Diff",
+      "call": "Compare",
       "action": "git.commit.diff",
-      "title": "Diff two refs",
-      "description": "The per-file changes between two refs, as unified diff text.",
+      "title": "Compare two refs",
+      "description": "What changed between two refs of one repository, file by file. repo: the repository id or name; name it so from and to can be branch names. from and to (both needed): a branch name, a branch id or a commit SHA; to is the side whose changes are shown. mode: files (default) answers each changed file with path, operation (added, modified or deleted) and the lines added and removed; patch also gives each file's unified diff as patch. path: one file, or a folder whose files are kept (docs keeps docs/... and not docs-old/...). base: merge-base (default) shows what to changed since it left from, as a review of a branch against its target needs; tips compares the two tips as they stand, so changes made on from after the branch was cut show as well. limit (default 50, at most 500) and offset page over the files. The answer carries from, to and base as commit SHAs, total (every changed file under path) and items (this page). A file that is not text has binary true and no line counts or patch. A mode or base other than these is refused.",
       "args": [
         {
           "from": "query",
-          "as": "from",
-          "description": "The ref to compare from.",
-          "required": true
-        },
-        {
-          "from": "query",
-          "as": "to",
-          "description": "The ref to compare to.",
-          "required": true
+          "whole": true
         }
       ],
       "returns": [
@@ -962,6 +954,7 @@
     "ErrContentTampered": 409,
     "ErrMergeNotPermitted": 403,
     "ErrQueryRequired": 400,
+    "ErrCompareChoice": 400,
     "ErrTitleRequired": 400,
     "ErrSourceBranchRequired": 400
   }
