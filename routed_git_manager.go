@@ -11,13 +11,13 @@ type RoutedGitManager struct {
 	owners  fileOwners
 }
 
-func NewRoutedGitManager(folder string, maxOpen int, s *spec.Spec, catalog RepositoryCatalog) (*RoutedGitManager, error) {
+func NewRoutedGitManager(folder string, maxOpen int, s *spec.Spec, catalog RepositoryCatalog, opts ...Option) (*RoutedGitManager, error) {
 	openForCreate := func(path string) (*RepoFile, error) {
-		return OpenRepoFile(path, s, nil, nil, nil)
+		return OpenRepoFile(path, s, nil, nil, nil, opts...)
 	}
 	openForUse := func(path string) (*RepoFile, error) {
 		return OpenRepoFile(path, s, nil, nil, nil,
-			WithRepositoryCatalog(catalog, RepositoryFileInFolder(folder, catalog)))
+			append([]Option{WithRepositoryCatalog(catalog, RepositoryFileInFolder(folder, catalog))}, opts...)...)
 	}
 	files, err := NewRepoFiles(folder, maxOpen, RegistrationCheckFromCatalog(catalog), openForUse)
 	if err != nil {

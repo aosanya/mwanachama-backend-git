@@ -177,7 +177,12 @@ func (h *fileSmartHTTP) receivePack(w http.ResponseWriter, r *http.Request) {
 		httpErrorFromTransport(w, err)
 		return
 	}
-	if refusals := pushRefusals(snap.repo.DefaultBranch, snap.branchNames(), rules, req); len(refusals) > 0 {
+	direct, err := h.m.directPushAllowed(r.Context(), snap.repo.Name)
+	if err != nil {
+		httpErrorFromTransport(w, err)
+		return
+	}
+	if refusals := pushRefusals(snap.repo.DefaultBranch, direct, snap.branchNames(), rules, req); len(refusals) > 0 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(body, maxDrainedPushBytes))
 		writeReceiveStatus(w, refusedStatus(req, refusals))
 		return
@@ -232,7 +237,7 @@ func isPostBufferProbe(body *bufio.Reader) bool {
 	return err == io.EOF && string(head) == postBufferProbe
 }
 
-func pushRefusals(defaultBranch string, stored []string, tags tagRules, req *packp.ReferenceUpdateRequest) map[string]string {
+func pushRefusals(defaultBranch string, direct bool, stored []string, tags tagRules, req *packp.ReferenceUpdateRequest) map[string]string {
 	refusals := map[string]string{}
 	defaultRef := branchRefPrefix + defaultBranch
 	space := newBranchNamespace()
@@ -250,6 +255,7 @@ func pushRefusals(defaultBranch string, stored []string, tags tagRules, req *pac
 	for _, cmd := range req.Commands {
 		name := cmd.Name.String()
 		switch {
+		case name == defaultRef && direct && !cmd.New.IsZero():
 		case name == defaultRef:
 			refusals[name] = refusedDefaultBranch
 		case strings.HasPrefix(name, tagRefPrefix):

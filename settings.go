@@ -11,11 +11,13 @@ import (
 const (
 	repositoriesSetting = "repositories"
 	tagPatternsSetting  = "tag_patterns"
+	directPushSetting   = "direct_push_repositories"
 )
 
 type DocumentStoreSettings interface {
 	Repositories(ctx context.Context) ([]string, error)
 	TagPatterns(ctx context.Context) ([]string, error)
+	DirectPushRepositories(ctx context.Context) ([]string, error)
 }
 
 func (m *gitManager) Repositories(ctx context.Context) ([]string, error) {
@@ -24,6 +26,23 @@ func (m *gitManager) Repositories(ctx context.Context) ([]string, error) {
 
 func (m *gitManager) TagPatterns(ctx context.Context) ([]string, error) {
 	return m.stringListSetting(ctx, tagPatternsSetting)
+}
+
+func (m *gitManager) DirectPushRepositories(ctx context.Context) ([]string, error) {
+	return m.stringListSetting(ctx, directPushSetting)
+}
+
+func (m *gitManager) directPushAllowed(ctx context.Context, repositoryName string) (bool, error) {
+	stored, err := m.DirectPushRepositories(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, name := range append(append([]string(nil), m.directPush...), stored...) {
+		if name == repositoryName {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *gitManager) stringListSetting(ctx context.Context, name string) ([]string, error) {

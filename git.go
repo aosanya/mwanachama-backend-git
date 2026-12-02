@@ -430,15 +430,16 @@ func (l *mutexLocker) WithMergeLock(ctx context.Context, fn func() error) error 
 // git_smarthttp.go; SearchBlobs (G7) works today and gracefully no-ops
 // until a real BlobSearcher is injected.
 type gitManager struct {
-	db        *gorm.DB
-	store     *store
-	tables    tableSet
-	publisher events.Publisher
-	locker    RefLocker
-	searcher  BlobSearcher
-	maxFile   int64
-	maxPush   int64
-	merging   MergeGate
+	db         *gorm.DB
+	store      *store
+	tables     tableSet
+	publisher  events.Publisher
+	locker     RefLocker
+	searcher   BlobSearcher
+	maxFile    int64
+	maxPush    int64
+	directPush []string
+	merging    MergeGate
 
 	catalog        RepositoryCatalog
 	repositoryFile RepositoryFile

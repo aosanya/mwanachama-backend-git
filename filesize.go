@@ -21,6 +21,10 @@ func WithMaxPushSize(bytes int64) Option {
 	return func(m *gitManager) { m.maxPush = bytes }
 }
 
+func WithDirectPushRepositories(names ...string) Option {
+	return func(m *gitManager) { m.directPush = append([]string(nil), names...) }
+}
+
 func (m *gitManager) fileLimit() int64 {
 	if m.maxFile > 0 {
 		return m.maxFile
